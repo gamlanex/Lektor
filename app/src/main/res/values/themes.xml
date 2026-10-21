@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        Android Auto takes the media app's look from these theme colors:
+        colorAccent = progress bar and play/action buttons, colorPrimaryDark = backgrounds.
+        Same orange as the phone UI (LektorColors.Accent).
+    -->
+    <style name="Theme.Lektor" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/lektor_primary</item>
+        <item name="android:colorPrimaryDark">@color/lektor_primary_dark</item>
+        <item name="android:colorAccent">@color/lektor_accent</item>
+    </style>
+</resources>

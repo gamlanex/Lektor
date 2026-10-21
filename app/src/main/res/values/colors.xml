@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1E3A5F</color>
+    <color name="lektor_primary">#16213A</color>
+    <color name="lektor_primary_dark">#0D1524</color>
+    <color name="lektor_accent">#FFB547</color>
+</resources>

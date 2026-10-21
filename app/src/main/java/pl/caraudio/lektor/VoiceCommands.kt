@@ -1,0 +1,94 @@
+package pl.caraudio.lektor
+
+/**
+ * Short spoken commands handled locally, instantly and without the AI:
+ * "stop", "wznów", "graj dwójkę", "zapisz trójkę", "do przodu", "szybciej"...
+ */
+object VoiceCommands {
+    sealed interface Command
+    data object Pause : Command
+    data object Resume : Command
+    data object Forward : Command
+    data object Back : Command
+    data object Faster : Command
+    data object Slower : Command
+    data class Play(val number: Int, val fromMyList: Boolean) : Command
+    data class Save(val number: Int) : Command
+    data class Remove(val number: Int) : Command
+
+    /** "pokaż wszystko", "wyczyść filtr": drop the Moja lista filter. */
+    data object ShowAll : Command
+
+    /** "przypomnij", "co było" (question == null) or "kim jest Morstan?" about the current book. */
+    data class Recap(val question: String?) : Command
+
+    private val RECAP_PHRASES = listOf("przypomnij", "co było", "co się działo", "o czym była", "o czym jest", "streść", "streszcz")
+    private val QUESTION_STARTS = listOf("kim jest", "kim był", "kim była", "kto to", "kto jest", "gdzie oni", "gdzie jest", "dlaczego")
+
+    private val PAUSE = setOf(
+        "stop", "stój", "pauza", "zatrzymaj", "wstrzymaj", "przerwij", "cisza", "zastopuj", "wycisz", "pauzuj",
+    )
+    private val RESUME = listOf("wznów", "kontynuuj", "graj dalej", "odtwarzaj dalej", "dalej graj", "puść dalej")
+    private val PLAY_VERBS = listOf("graj", "zagraj", "puść", "włącz", "odtwórz", "odpal", "odpalaj", "uruchom")
+    private val SAVE_VERBS = listOf("zapisz", "dodaj", "zachowaj")
+    private val REMOVE_VERBS = listOf("usuń", "skasuj", "wyrzuć", "wywal")
+    private val POSITION_WORDS = listOf("pozycj", "numer", "nr")
+
+    /** Word stems of Polish numbers 1..10 (cardinal, "dwójka"-style and ordinal forms). */
+    private val NUMBER_STEMS = listOf(
+        10 to listOf("dziesięć", "dziesiątk", "dziesiąt"),
+        9 to listOf("dziewięć", "dziewiątk", "dziewiąt"),
+        8 to listOf("osiem", "ósemk", "ósm"),
+        7 to listOf("siedem", "siódemk", "siódm"),
+        6 to listOf("sześć", "szóstk", "szóst"),
+        5 to listOf("pięć", "piątk", "piąt"),
+        4 to listOf("cztery", "czwórk", "czwart"),
+        3 to listOf("trzy", "trójk", "trzec"),
+        2 to listOf("dwa", "dwie", "dwójk", "drug"),
+        1 to listOf("jeden", "jedna", "jedynk", "pierwsz"),
+    )
+
+    fun parse(utterance: String): Command? {
+        val text = utterance.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
+        val words = text.split(" ").filter { it.isNotEmpty() }
+        if (words.isEmpty()) return null
+
+        // About the book being listened to; questions can be a bit longer than commands.
+        if (words.size <= 8 && QUESTION_STARTS.any { text.startsWith(it) }) return Recap(utterance.trim())
+        if (words.size <= 6 && RECAP_PHRASES.any { text.contains(it) }) return Recap(null)
+
+        if (words.size > 6) return null
+
+        // A number counts only in short phrases or right after "pozycja/numer",
+        // so "zagraj drugą część Lalki" still goes to the AI.
+        val number = number(words)
+        val numberAllowed = words.size <= 3 ||
+            words.any { w -> POSITION_WORDS.any { w.startsWith(it) } } ||
+            text.contains("z listy") || text.contains("mojej listy")
+
+        return when {
+            words.size <= 4 && (text.contains("wszystk") || text.contains("filtr")) &&
+                (text.contains("pokaż") || text.contains("wyczyść") || text.contains("usuń") || text.contains("bez") ||
+                    text.contains("wyłącz") || text == "wszystko" || text == "wszystkie") -> ShowAll
+            words.size <= 4 && words.any { it in PAUSE } -> Pause
+            number != null && numberAllowed && words.any { w -> REMOVE_VERBS.any { w.startsWith(it) } } -> Remove(number)
+            RESUME.any { text.contains(it) } || text == "graj" || text == "play" -> Resume
+            number != null && numberAllowed && words.any { w -> SAVE_VERBS.any { w.startsWith(it) } } -> Save(number)
+            number != null && numberAllowed && words.any { w -> PLAY_VERBS.any { w.startsWith(it) } } ->
+                Play(number, fromMyList = text.contains("moj") || text.contains("stał"))
+            words.size <= 4 && (text.contains("do przodu") || text.contains("przewiń")) -> Forward
+            words.size <= 4 && (text.contains("cofnij") || text.contains("do tyłu")) -> Back
+            words.size <= 3 && text.contains("szybciej") -> Faster
+            words.size <= 3 && text.contains("wolniej") -> Slower
+            else -> null
+        }
+    }
+
+    private fun number(words: List<String>): Int? {
+        words.firstNotNullOfOrNull { it.toIntOrNull() }?.let { return it.takeIf { n -> n in 1..99 } }
+        for ((value, stems) in NUMBER_STEMS) {
+            if (words.any { w -> stems.any { w.startsWith(it) } }) return value
+        }
+        return null
+    }
+}

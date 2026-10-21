@@ -1,0 +1,1727 @@
+package pl.caraudio.lektor
+
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.net.Uri
+import android.os.Bundle
+import android.content.Intent
+import android.view.KeyEvent
+import androidx.core.content.IntentCompat
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+/**
+ * Serves the browse tree (Moja lista / Wyniki), search and the player to Android Auto,
+ * the phone UI, the notification and the lock screen.
+ */
+class PlaybackService : MediaLibraryService() {
+
+    companion object {
+        const val ROOT = "root"
+        const val MY_LIST = "my_list"
+        const val RESULTS = "results"
+
+        /** Folder with one folder per playlist, reached from a tile on Moja lista (no tab of its own). */
+        const val PLAYLISTS = "playlists"
+        const val PLAYLIST_PREFIX = "playlist:"
+
+        /** Short phrases that end a chat conversation. */
+        private val CHAT_END = Regex("^\\s*(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
+
+        /** Silent item on the car's player screen during a voice turn ("Słucham…", "Myślę…"). */
+        const val VOICE_STATUS_ID = "voice:status"
+
+        /** Heading over "Mów" and "Playlisty" at the top of Moja lista in the car. */
+        const val SHORTCUTS_GROUP = "Skróty"
+
+        /**
+         * Playable pseudo-item on top of "Wyniki": our own Polish voice search.
+         * Android Auto's magnifier goes through Google Assistant with its own language,
+         * which garbles Polish queries.
+         */
+        const val TALK_ID = "action:talk"
+
+        /** "Czat" tab: free conversation with the AI, without searching or playing. */
+        const val CHAT = "chat"
+        const val CHAT_ID = "action:chat"
+        const val CHAT_THINK_ID = "action:chat-think"
+
+        /** Folder ids of chat "rooms" (see enterRoom). */
+        const val ROOM_PREFIX = "chatroom:"
+
+        /**
+         * Off: tested 2026-10-20, opening a folder gives no "while in use" mic access (SecurityException on
+         * the mic service), only playback commands and media buttons do. Kept for a later try.
+         */
+        const val CHAT_ROOMS = false
+        const val CHAT_SPEAK_ID = "action:chat-speak"
+        const val CHAT_PREFIX = "chat:"
+
+        /** Voice item on top of Moja lista: play / filter / remove by voice, numbers = visible list. */
+        const val MY_LIST_TALK_ID = "action:mylist"
+
+        /** Phone: which list is on screen ("my_list" / "results"); reply extra: did Wyniki change. */
+        const val EXTRA_LIST = "list"
+        const val EXTRA_SHOWN = "shown"
+        const val ACTION_CHAT = "pl.caraudio.lektor.CHAT"
+        val CMD_CHAT = SessionCommand(ACTION_CHAT, Bundle.EMPTY)
+
+        const val ACTION_TALK = "pl.caraudio.lektor.TALK"
+        const val ACTION_MIC_TEST = "pl.caraudio.lektor.MIC_TEST"
+
+        /** Phone: send a typed/spoken request to the assistant; text in [EXTRA_TEXT], reply comes back in it. */
+        const val ACTION_ASK = "pl.caraudio.lektor.ASK"
+        const val EXTRA_TEXT = "text"
+
+        /** Phone paused playback to listen; resume it when the request did not start something else. */
+        const val EXTRA_WAS_PLAYING = "was_playing"
+        val CMD_ASK = SessionCommand(ACTION_ASK, Bundle.EMPTY)
+
+        /** Media ids of spoken AI replies. */
+        const val REPLY_PREFIX = "ai:"
+        const val ACTION_SAVE = "pl.caraudio.lektor.SAVE"
+        const val ACTION_SPEED = "pl.caraudio.lektor.SPEED"
+        val CMD_TALK = SessionCommand(ACTION_TALK, Bundle.EMPTY)
+        val CMD_MIC_TEST = SessionCommand(ACTION_MIC_TEST, Bundle.EMPTY)
+        val CMD_SAVE = SessionCommand(ACTION_SAVE, Bundle.EMPTY)
+        val CMD_SPEED = SessionCommand(ACTION_SPEED, Bundle.EMPTY)
+
+        /** "Przypomnij": spoiler-free reminder of the current book, or of book [EXTRA_ID]. */
+        const val ACTION_RECAP = "pl.caraudio.lektor.RECAP"
+        const val EXTRA_ID = "id"
+        val CMD_RECAP = SessionCommand(ACTION_RECAP, Bundle.EMPTY)
+
+        /** Phone ⬇ on a card: download the whole book [EXTRA_ID], or with [EXTRA_REMOVE] delete it. */
+        const val ACTION_DOWNLOAD = "pl.caraudio.lektor.DOWNLOAD"
+        const val EXTRA_REMOVE = "remove"
+        val CMD_DOWNLOAD = SessionCommand(ACTION_DOWNLOAD, Bundle.EMPTY)
+
+        private const val TAG = "Lektor"
+        private const val ANDROID_AUTO_PACKAGE = "com.google.android.projection.gearhead"
+        private const val RECAP_OFFER_AFTER_DAYS = 3
+        private val SPEEDS = floatArrayOf(1.0f, 1.25f, 1.5f, 1.75f)
+        private const val SAVE_POSITION_EVERY_MS = 5_000L
+    }
+
+    private lateinit var player: ExoPlayer
+    private lateinit var session: MediaLibrarySession
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val recordingThread = Executors.newSingleThreadExecutor()
+
+    private lateinit var voice: VoiceInput
+    private var voiceStatus = "Po sygnale powiedz, czego szukasz"
+    private var pendingVoice: SettableFuture<MutableList<MediaItem>>? = null
+    private var followUpAfterReply = false
+
+    /**
+     * What was playing before a voice request interrupted it; it comes back (at its saved position)
+     * when the request ends without starting something else.
+     */
+    private var previousId: String? = null
+
+    /** What the next spoken words are for: the search assistant or the free chat. */
+    private enum class VoiceMode { ASSISTANT, CHAT, MY_LIST }
+    private var myListStatus = "Po sygnale: „graj dwójkę”, „filtruj kryminały”, „pokaż wszystko”"
+
+    /** Whether the last request replaced Wyniki (the phone then switches to that tab). */
+    private var lastShown = false
+
+    /** Book for which "Przypomnieć, co było?" was just asked (after a long break, in the car). */
+    private var pendingRecapOffer: String? = null
+    private val YES = Regex("(?i)\\b(tak|przypomnij|dobra|poproszę|proszę|chętnie|jasne|okej|ok)\\b")
+
+    /** Item waiting for "tak" after "Czy na pewno skasować …?" (and which list it is on). */
+    private var pendingRemove: Pair<String, Assistant.ListContext>? = null
+    private val CONFIRM = Regex("(?i)^\\s*(tak|tak tak|tak usuń|tak skasuj|potwierdzam)\\b")
+
+    /** First few words of a long YouTube title, enough to recognise it when spoken. */
+    private fun shortTitle(title: String): String =
+        title.split(Regex("[|\\-–—]")).first().trim().split(" ").take(6).joinToString(" ")
+    private var tagging = false
+    private var voiceMode = VoiceMode.ASSISTANT
+    private var chatStatus = "Po sygnale zadaj pytanie"
+    private lateinit var speech: Speech
+
+    override fun onCreate() {
+        super.onCreate()
+        Library.init(this)
+        Positions.init(this)
+        Tags.init(this)
+        Playlists.init(this)
+        Settings.init(this)
+        Diag.init(this)
+        voice = VoiceInput(this, CarVoiceListener())
+        speech = Speech(this)
+
+        // Everything played or downloaded lands in one on-device cache, so books also play without coverage.
+        MediaCache.init(this)
+        Offline.init(this)
+        val dataSource = MediaCache.dataSourceFactory()
+
+        // Download ahead as set in Settings ("Zapas w przód"); time wins over the default size cap.
+        val bufferMs = Settings.bufferMinutes * 60_000
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(bufferMs, bufferMs, 2_500, 5_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            .setLoadControl(loadControl)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                    .build(),
+                /* handleAudioFocus= */ true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .setSeekBackIncrementMs(15_000)
+            .setSeekForwardIncrementMs(30_000)
+            .build()
+        player.addListener(PositionKeeper())
+
+        session = MediaLibrarySession.Builder(this, WheelButtonsPlayer(player), Callback())
+            .setCustomLayout(customLayout())
+            .build()
+
+        // Keep the car screen in sync with list changes made anywhere.
+        scope.launch {
+            var previousIds: Set<String>? = null
+            Library.myList.collect { list ->
+                session.notifyChildrenChanged(MY_LIST, list.size + 1, null)
+                describeMissing()
+                // Removed from Moja lista: everything downloaded for it goes (unless it is playing right now).
+                val ids = list.map { it.id }.toSet()
+                val removed = (previousIds.orEmpty() - ids) + Offline.wholeIds().filterNot { it in ids }
+                removed.filter { it != player.currentMediaItem?.mediaId }.forEach { Offline.forget(it) }
+                previousIds = ids
+            }
+        }
+        scope.launch {
+            Offline.changes.collect { session.notifyChildrenChanged(MY_LIST, Library.visibleMyList().size + 1, null) }
+        }
+        // Download ahead for the books being listened to (Wi-Fi), plus pending whole-book downloads.
+        scope.launch {
+            delay(30_000)
+            while (isActive) {
+                runCatching { Offline.autoTick(this@PlaybackService) }.onFailure { Log.w(TAG, "Auto download failed", it) }
+                delay(10 * 60_000L)
+            }
+        }
+        scope.launch {
+            Library.myListFilter.collect {
+                session.notifyChildrenChanged(MY_LIST, Library.visibleMyList().size + 1, null)
+            }
+        }
+        scope.launch {
+            Library.playlist.collect {
+                session.notifyChildrenChanged(MY_LIST, Library.visibleMyList().size + 1, null)
+            }
+        }
+        scope.launch {
+            combine(Playlists.all, Library.myList) { _, _ -> }.collect {
+                notifyPlaylists()
+                session.notifyChildrenChanged(MY_LIST, Library.visibleMyList().size + 2, null)
+            }
+        }
+        scope.launch {
+            Library.results.collect { session.notifyChildrenChanged(RESULTS, it.size + 1, null) }
+        }
+        scope.launch {
+            ChatLog.messages.collect { session.notifyChildrenChanged(CHAT, it.size + 1, null) }
+        }
+        scope.launch {
+            while (isActive) {
+                delay(SAVE_POSITION_EVERY_MS)
+                if (player.isPlaying) savePosition()
+            }
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
+
+    override fun onDestroy() {
+        savePosition()
+        scope.cancel()
+        voice.destroy()
+        speech.shutdown()
+        recordingThread.shutdown()
+        session.release()
+        player.release()
+        super.onDestroy()
+    }
+
+    private inner class Callback : MediaLibrarySession.Callback {
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                .add(CMD_TALK)
+                .add(CMD_MIC_TEST)
+                .add(CMD_ASK)
+                .add(CMD_CHAT)
+                .add(CMD_SAVE)
+                .add(CMD_SPEED)
+                .add(CMD_RECAP)
+                .add(CMD_DOWNLOAD)
+                .build()
+            Diag.log("Controller connected: ${controller.packageName}")
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .build()
+        }
+
+        /**
+         * Hardware media keys (steering wheel, headset) arrive here first. "Previous" and "rewind"
+         * start listening right here, so it does not depend on how the car maps them to player calls.
+         */
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent,
+        ): Boolean {
+            val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                ?: return false
+            Diag.log(
+                "Media key ${KeyEvent.keyCodeToString(key.keyCode)} ${if (key.action == KeyEvent.ACTION_DOWN) "down" else "up"}" +
+                    " repeat=${key.repeatCount} from ${controllerInfo.packageName}"
+            )
+            if (key.keyCode != KeyEvent.KEYCODE_MEDIA_PREVIOUS && key.keyCode != KeyEvent.KEYCODE_MEDIA_REWIND) return false
+            if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) listenFromButton()
+            return true
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_ASK || customCommand.customAction == ACTION_CHAT) {
+                val result = SettableFuture.create<SessionResult>()
+                val text = args.getString(EXTRA_TEXT).orEmpty()
+                val chat = customCommand.customAction == ACTION_CHAT
+                capturePrevious(args.getBoolean(EXTRA_WAS_PLAYING) || player.isPlaying)
+                scope.launch {
+                    val context = if (args.getString(EXTRA_LIST) == MY_LIST) {
+                        Assistant.ListContext.MY_LIST
+                    } else {
+                        Assistant.ListContext.RESULTS
+                    }
+                    val (items, reply) = if (chat) {
+                        chatRespond(text, fromVoice = false)
+                    } else {
+                        respond(text, fromVoice = false, context)
+                    }
+                    finish(items)
+                    result.set(
+                        SessionResult(
+                            SessionResult.RESULT_SUCCESS,
+                            Bundle().apply {
+                                putString(EXTRA_TEXT, reply)
+                                putBoolean(EXTRA_SHOWN, lastShown)
+                            },
+                        )
+                    )
+                }
+                return result
+            }
+            when (customCommand.customAction) {
+                // During a conversation the mic button continues it (interrupting the answer); otherwise a search.
+                ACTION_TALK -> if (!voiceTurnActive) listenWithStatus(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT)
+                ACTION_MIC_TEST -> playWhenFound(record())
+                ACTION_SAVE -> player.currentMediaItem?.mediaId?.let { Library.moveToMyList(it) }
+                ACTION_SPEED -> nextSpeed()
+                ACTION_RECAP -> recapFromButton(args.getString(EXTRA_ID))
+                ACTION_DOWNLOAD -> args.getString(EXTRA_ID)?.let { id ->
+                    if (args.getBoolean(EXTRA_REMOVE)) {
+                        Offline.forget(id)
+                    } else {
+                        Offline.setWantsWhole(id, true)
+                        Library.find(id)?.let { entry -> scope.launch { Offline.downloadWhole(entry) } }
+                    }
+                }
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(
+                LibraryResult.ofItem(
+                    folder(ROOT, getString(R.string.app_name)),
+                    LibraryParams.Builder().setExtras(AutoHints.rootExtras()).build(),
+                )
+            )
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val entry = Library.find(mediaId)
+                ?: return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+            return Futures.immediateFuture(LibraryResult.ofItem(playable(entry, null), null))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val children = when (parentId) {
+                // Same tabs as the phone: Moja lista, Szukaj, Czat. Playlists live inside Moja lista.
+                ROOT -> listOf(
+                    folder(MY_LIST, getString(R.string.tab_my_list), AutoHints.GRID),
+                    folder(RESULTS, getString(R.string.tab_results)),
+                    folder(CHAT, getString(R.string.tab_chat), AutoHints.GRID),
+                )
+                MY_LIST -> listOf(myListTalkItem(), playlistsTile()) + myListItems()
+                PLAYLISTS -> playlistFolders()
+                RESULTS -> listOf(talkItem()) + numberedResults()
+                CHAT -> phaseTiles(inRoom = false) + ChatLog.messages.value.mapNotNull { chatItem(it, inList = true) }
+                else -> if (parentId.startsWith(PLAYLIST_PREFIX)) {
+                    playlistItems(parentId.removePrefix(PLAYLIST_PREFIX))
+                } else if (parentId.startsWith(ROOM_PREFIX)) {
+                    enterRoom(parentId)
+                    phaseTiles(inRoom = true)
+                } else {
+                    return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+                }
+            }
+            return Futures.immediateFuture(LibraryResult.ofItemList(children, params))
+        }
+
+        /** Search from the car's magnifier: results land in "Wyniki" as well. */
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            Log.i(TAG, "Android Auto search query: \"$query\"")
+            scope.launch {
+                val found = searchYouTube(query)
+                session.notifySearchResultChanged(browser, query, found.size, params)
+            }
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            Futures.immediateFuture(LibraryResult.ofItemList(numberedResults(), params))
+
+        /** Controllers (Android Auto too) send only media ids or a voice query; resolve them to playable items. */
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+        ): ListenableFuture<MutableList<MediaItem>> {
+            voiceModeFor(mediaItems)?.let { return Futures.immediateFuture(mutableListOf(startVoiceTurn(it))) }
+            return resolve(mediaItems)
+        }
+
+        /** Same as adding, plus: start where the listener stopped last time. */
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val mode = voiceModeFor(mediaItems)
+            // A lamp ("Myślę" / "Odpowiadam") tapped during a conversation: keep what is going on.
+            val lamp = mediaItems.any { it.mediaId == CHAT_THINK_ID || it.mediaId == CHAT_SPEAK_ID }
+            val current = player.currentMediaItem
+            if (lamp && chatPhase != Phase.IDLE && current != null) {
+                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(current), 0, player.currentPosition))
+            }
+            if (mode != null) {
+                // Answer the car at once with a "Słucham…" screen: holding the request until the AI is done
+                // left Android Auto showing "Getting your selection" for 15 s, and drivers tapped again.
+                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(startVoiceTurn(mode)), 0, 0))
+            }
+            recapOfferAfterBreak(mediaItems, controller)?.let { return it }
+            return Futures.transform(
+                resolve(mediaItems),
+                { items ->
+                    val list = items!!
+                    val index = if (startIndex == C.INDEX_UNSET) 0 else startIndex.coerceIn(0, maxOf(0, list.size - 1))
+                    val position = if (startPositionMs == C.TIME_UNSET && list.isNotEmpty()) {
+                        Positions.get(list[index].mediaId)
+                    } else {
+                        startPositionMs
+                    }
+                    MediaSession.MediaItemsWithStartPosition(list, index, position)
+                },
+                MoreExecutors.directExecutor(),
+            )
+        }
+    }
+
+    /**
+     * "Previous track" on the steering wheel (or Bluetooth headset) starts listening instead:
+     * one press, then speak. For audiobooks "previous" has no use; rewinding is "cofnij" by voice.
+     * The wheel's voice button always opens Google Assistant and cannot be taken over.
+     */
+    private inner class WheelButtonsPlayer(player: Player) : ForwardingPlayer(player) {
+        override fun getAvailableCommands(): Player.Commands =
+            super.getAvailableCommands().buildUpon()
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .build()
+
+        override fun isCommandAvailable(command: Int): Boolean =
+            command == Player.COMMAND_SEEK_TO_PREVIOUS ||
+                command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
+                super.isCommandAvailable(command)
+
+        override fun seekToPrevious() {
+            Diag.log("Player: seekToPrevious")
+            listenFromButton()
+        }
+
+        override fun seekToPreviousMediaItem() {
+            Diag.log("Player: seekToPreviousMediaItem")
+            listenFromButton()
+        }
+
+        // Logged only, to see what a car sends for its buttons.
+        override fun seekBack() {
+            Diag.log("Player: seekBack")
+            super.seekBack()
+        }
+
+        override fun seekToNext() {
+            Diag.log("Player: seekToNext")
+            super.seekToNext()
+        }
+    }
+
+    /**
+     * A tap on "Zapytaj AI" / "Szukaj głosem" / "Mów" in the car: starts the turn in the background and
+     * returns the status item the car shows meanwhile. A second tap during a turn starts nothing new.
+     */
+    private fun startVoiceTurn(mode: VoiceMode): MediaItem {
+        if (voiceTurnActive) {
+            Diag.log("Voice tap ignored: a turn is running")
+            return statusItem(lastStatusTitle, lastStatusSubtitle, chatPhase)
+        }
+        playWhenFound(listenTurn(mode))
+        return statusItem("Słucham… mów teraz", modeLabel(mode), Phase.LISTEN)
+    }
+
+    /** Name of the item to tap in the car for this mode. */
+    private fun modeAction(mode: VoiceMode) = when (mode) {
+        VoiceMode.CHAT -> "Zapytaj AI"
+        VoiceMode.MY_LIST -> "Mów"
+        VoiceMode.ASSISTANT -> "Szukaj głosem"
+    }
+
+    private fun modeLabel(mode: VoiceMode) = when (mode) {
+        VoiceMode.CHAT -> "Czat z AI"
+        VoiceMode.MY_LIST -> "Moja lista"
+        VoiceMode.ASSISTANT -> "Szukaj"
+    }
+
+    private var voiceTurnActive = false
+    private var lastStatusTitle = ""
+    private var lastStatusSubtitle = ""
+
+    /** Phase of a voice turn / chat conversation, lit on the Czat tiles and on the player's cover. */
+    private enum class Phase(val cover: String) {
+        // The player screen changes with the phase: one big picture each (green mic, orange hourglass, blue speaker).
+        IDLE("tile_listen_off"), LISTEN("tile_listen_on"), THINK("tile_think_on"), SPEAK("tile_speak_on")
+    }
+
+    private var chatPhase = Phase.IDLE
+
+    private fun setPhase(phase: Phase) {
+        if (chatPhase == phase) return
+        chatPhase = phase
+        notifyRoom()
+    }
+
+    private fun notifyRoom() {
+        if (!::session.isInitialized) return
+        session.notifyChildrenChanged(CHAT, ChatLog.messages.value.size + 3, null)
+        activeRoom?.let { session.notifyChildrenChanged(it, 3, null) }
+    }
+
+    /** The conversation is over: mic service off, all lamps off. */
+    private fun endConversation() {
+        followUpAfterReply = false
+        roomMode = false
+        if (MicService.running) MicService.stop(this)
+        setPhase(Phase.IDLE)
+    }
+
+    /**
+     * "Conversation room": the three tiles are folders, so tapping them keeps the car on this grid
+     * (a playable tap always jumps to the player screen). Opening a room with a new id starts a turn;
+     * Android Auto reloading the same room (phase changes) only redraws it. Answers play in the
+     * background, under the grid.
+     */
+    private var roomCounter = 0
+    private var activeRoom: String? = null
+    private var roomMode = false
+    private var roomHeard = ""
+    private var roomAnswer = ""
+
+    private fun nextRoomId() = "$ROOM_PREFIX$roomCounter"
+
+    /** Android Auto opened room [id]: the first time, start listening (or interrupt the answer). */
+    private fun enterRoom(id: String) {
+        if (id == activeRoom) return
+        activeRoom = id
+        roomCounter++
+        Diag.log("Chat room $id opened: listen")
+        if (voiceTurnActive) return
+        roomMode = true
+        roomHeard = ""
+        roomAnswer = ""
+        playWhenFound(listenTurn(VoiceMode.CHAT))
+    }
+
+    /** Czat tab and the room: Słucham / Myślę / Odpowiadam, the active one lit, details as subtitles. */
+    private fun phaseTiles(inRoom: Boolean): List<MediaItem> {
+        fun tile(id: String, title: String, phase: Phase, art: String, subtitle: String?) =
+            MediaItem.Builder()
+                .setMediaId(id)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(title)
+                        .setSubtitle(subtitle)
+                        .setArtworkUri(ArtworkProvider.forIcon("tile_${art}_${if (chatPhase == phase || !CHAT_ROOMS) "on" else "off"}"))
+                        .setIsBrowsable(CHAT_ROOMS)
+                        .setIsPlayable(!CHAT_ROOMS)
+                        .apply { if (CHAT_ROOMS) setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED) }
+                        .setExtras(Bundle().apply {
+                            putString(AutoHints.GROUP_TITLE, "Rozmowa z AI")
+                            putInt(AutoHints.BROWSABLE_STYLE, AutoHints.GRID)
+                            putInt(AutoHints.PLAYABLE_STYLE, AutoHints.GRID)
+                        })
+                        .build()
+                )
+                .build()
+        // Rooms (folders) keep the grid on screen, but Android gives no mic from a folder tap, so for now the
+        // tiles are playable (player screen). "Słucham" opens a new room / listens; the lamps keep the current state.
+        val listenId = if (CHAT_ROOMS) nextRoomId() else CHAT_ID
+        val lampId = if (!CHAT_ROOMS) CHAT_THINK_ID else if (inRoom) activeRoom ?: listenId else listenId
+        val lamp2Id = if (CHAT_ROOMS) lampId else CHAT_SPEAK_ID
+        return listOf(
+            tile(listenId, "Słucham", Phase.LISTEN, "listen", if (chatPhase == Phase.LISTEN) "mów teraz" else "dotknij i mów"),
+        ) + if (!CHAT_ROOMS) {
+            // Tiles cannot stay on screen (a tap opens the player), so the Czat tab has just "Słucham";
+            // the phases show on the player screen instead.
+            emptyList()
+        } else {
+            listOf(
+                tile(lampId, "Myślę", Phase.THINK, "think", roomHeard.takeIf { it.isNotEmpty() }?.let { "„$it”" }),
+                tile(lamp2Id, "Odpowiadam", Phase.SPEAK, "speak", roomAnswer.takeIf { it.isNotEmpty() }),
+            )
+        }
+    }
+
+    /** Status shown on the car's player screen during a turn: a silent item whose title says what happens. */
+    private fun statusItem(title: String, subtitle: String, phase: Phase): MediaItem {
+        lastStatusTitle = title
+        lastStatusSubtitle = subtitle
+        setPhase(phase)
+        return MediaItem.Builder()
+            .setMediaId(VOICE_STATUS_ID)
+            .setUri(Uri.fromFile(silenceFile()))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(subtitle)
+                    .setArtworkUri(ArtworkProvider.forIcon(phase.cover))
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .build()
+            )
+            .build()
+    }
+
+    /** Updates the status screen in place (same silent file, so nothing restarts). */
+    private fun showStatus(title: String, subtitle: String, phase: Phase) {
+        setPhase(phase)
+        val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == VOICE_STATUS_ID } ?: return
+        player.replaceMediaItem(index, statusItem(title, subtitle, phase))
+    }
+
+    /** One minute of silence (8 kHz mono WAV), made once: the status item needs something to "play". */
+    private fun silenceFile(): java.io.File {
+        val file = java.io.File(cacheDir, "silence.wav")
+        if (file.length() > 0) return file
+        val rate = 8000
+        val dataBytes = rate * 2 * 60
+        val header = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt(36 + dataBytes); put("WAVE".toByteArray())
+            put("fmt ".toByteArray()); putInt(16); putShort(1); putShort(1); putInt(rate); putInt(rate * 2)
+            putShort(2); putShort(16)
+            put("data".toByteArray()); putInt(dataBytes)
+        }
+        file.outputStream().use {
+            it.write(header.array())
+            it.write(ByteArray(dataBytes))
+        }
+        return file
+    }
+
+    /** Uses the mode last spoken to in the car (search by default); ignored while already listening. */
+    private fun listenFromButton() {
+        if (pendingVoice != null || voiceTurnActive) {
+            Diag.log("Wheel button ignored: already listening")
+            return
+        }
+        Diag.log("Wheel button: listen ($voiceMode)")
+        listenWithStatus(voiceMode)
+    }
+
+    /** A turn started by us (wheel button, listening on after a reply): the status screen goes up too. */
+    private fun listenWithStatus(mode: VoiceMode) {
+        playWhenFound(listenTurn(mode))
+        // In a chat room the grid stays on screen; no status item needed.
+        if (roomMode) return
+        player.setMediaItems(listOf(statusItem("Słucham… mów teraz", modeLabel(mode), Phase.LISTEN)))
+        player.prepare()
+        player.play()
+    }
+
+    /** Remembers positions; finished items start from the beginning next time. */
+    private inner class PositionKeeper : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isPlaying) savePosition()
+        }
+
+        /** A book queued after a spoken reply starts at 0; jump to where it was left. */
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            session.setCustomLayout(customLayout())
+            val id = mediaItem?.mediaId ?: return
+            when {
+                id.startsWith(CHAT_PREFIX) -> setPhase(Phase.SPEAK)
+                // A book started (tapped, or the interrupted one came back): any conversation is over.
+                !isTransient(id) && !voiceTurnActive && (MicService.running || chatPhase != Phase.IDLE) -> endConversation()
+            }
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && !isTransient(id)) {
+                val position = Positions.get(id)
+                if (position > 0) player.seekTo(position)
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                oldPosition.mediaItem?.mediaId?.takeUnless { isTransient(it) }?.let { Positions.markFinished(it) }
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+                val id = player.currentMediaItem?.mediaId
+                if (id != null && !isTransient(id)) {
+                    Positions.markFinished(id)
+                    // A book in parts ("cz. 3 z 8"): find and play the next part.
+                    Library.find(id)?.let { playNextPart(it) }
+                }
+                // The AI asked something / presented results / answered in chat: listen for the next words.
+                val wasReply = id?.startsWith(REPLY_PREFIX) == true || id?.startsWith(CHAT_PREFIX) == true
+                if (followUpAfterReply && wasReply) {
+                    followUpAfterReply = false
+                    listenWithStatus(voiceMode)
+                } else if (id?.startsWith(CHAT_PREFIX) == true) {
+                    endConversation()
+                }
+            }
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            session.setCustomLayout(customLayout())
+        }
+    }
+
+    private fun savePosition() {
+        val item = player.currentMediaItem ?: return
+        if (isTransient(item.mediaId)) return
+        val duration = if (player.duration == C.TIME_UNSET) 0L else player.duration
+        Positions.save(item.mediaId, player.currentPosition, duration)
+    }
+
+    /**
+     * When a part of a multi-part book ends, looks for the next part (same channel, number + 1),
+     * announces it briefly and plays it. Saved to Moja lista when the finished part was there.
+     */
+    private fun playNextPart(finished: Entry) {
+        if (Parts.detect(finished.title) == null) return
+        scope.launch {
+            val next = runCatching { withContext(Dispatchers.IO) { Parts.findNext(finished) } }
+                .onFailure { Log.w(TAG, "Next part search failed", it) }
+                .getOrNull() ?: return@launch
+            Log.i(TAG, "Next part of \"${finished.title}\": \"${next.title}\"")
+            if (Library.myList.value.any { it.id == finished.id }) Library.addToMyList(next)
+            else Library.addResult(next)
+            val number = Parts.detect(next.title)?.number
+            val items = mutableListOf<MediaItem>()
+            number?.let { replyItem("Część $it")?.let { cue -> items += cue } }
+            runCatching { items += resolveEntry(next) }.onFailure { Log.w(TAG, "Cannot resolve next part", it) }
+            if (items.any { !isTransient(it.mediaId) }) {
+                player.setMediaItems(items, 0, 0)
+                player.prepare()
+                player.play()
+            }
+        }
+    }
+
+    private suspend fun searchYouTube(query: String): List<Entry> {
+        val found = try {
+            withContext(Dispatchers.IO) { YouTube.search(query) }
+        } catch (e: Exception) {
+            listOf(Entry("err:${System.currentTimeMillis()}", "Błąd wyszukiwania: $query", e.toString(), ""))
+        }
+        Library.setResults(found)
+        return found
+    }
+
+    /** Resolves ids (and voice queries like "puść X w Lektorze") to items with a playable stream URL. */
+    private fun resolve(items: List<MediaItem>): ListenableFuture<MutableList<MediaItem>> {
+        val future = SettableFuture.create<MutableList<MediaItem>>()
+        scope.launch {
+            var failure: Exception? = null
+            val resolved = mutableListOf<MediaItem>()
+            for (item in items) {
+                try {
+                    resolveOne(item)?.let { resolved += it }
+                } catch (e: Exception) {
+                    failure = e
+                }
+            }
+            val error = failure
+            if (resolved.isEmpty() && error != null) future.setException(error) else future.set(resolved)
+        }
+        return future
+    }
+
+    private suspend fun resolveOne(item: MediaItem): MediaItem? {
+        val query = item.requestMetadata.searchQuery
+        val entry = if (item.mediaId.isEmpty() && query != null) {
+            searchYouTube(query).firstOrNull { it.uri.isNotEmpty() } ?: return null
+        } else {
+            if (item.mediaId.startsWith(CHAT_PREFIX)) {
+                return ChatLog.find(item.mediaId.removePrefix(CHAT_PREFIX))?.let { chatItem(it) }
+            }
+            Library.find(item.mediaId) ?: return item.takeIf { it.localConfiguration != null }
+        }
+        return resolveEntry(entry)
+    }
+
+    /** Records in the background; the future yields the recording so it plays right away. */
+    private fun record(): ListenableFuture<MutableList<MediaItem>> {
+        val future = SettableFuture.create<MutableList<MediaItem>>()
+        player.pause()
+        recordingThread.execute {
+            val entry = MicRecorder.record(this).toEntry()
+            ContextCompat.getMainExecutor(this).execute { Library.addResult(entry) }
+            future.set(
+                if (entry.uri.isEmpty()) mutableListOf() else mutableListOf(playable(entry, null))
+            )
+        }
+        return future
+    }
+
+    /**
+     * One spoken turn in the car: beep, listen in Polish, then [respond].
+     * The returned future yields what to play (the spoken AI reply, then possibly the chosen item).
+     */
+    private fun listenTurn(mode: VoiceMode): ListenableFuture<MutableList<MediaItem>> {
+        pendingVoice?.set(mutableListOf())
+        val future = SettableFuture.create<MutableList<MediaItem>>()
+        pendingVoice = future
+        voiceTurnActive = true
+        followUpAfterReply = false
+        voiceMode = mode
+        capturePrevious(player.isPlaying)
+        player.pause()
+        setVoiceStatus("Słucham…")
+        scope.launch {
+            // Mic access from the background needs a microphone-type foreground service. In a chat
+            // conversation it stays up between questions: started again without a tap, Android refuses it.
+            val fgs = if (MicService.running) "OK" else withContext(Dispatchers.IO) { MicService.startAndWait(this@PlaybackService) }
+            Log.i(TAG, "Voice turn, mic FGS: $fgs")
+            if (fgs != "OK") {
+                // Android refuses the mic when no tap started the turn (e.g. listening on after a reply):
+                // say so and stop, instead of a beep and a silent wait.
+                setVoiceStatus("Dotknij, żeby mówić dalej")
+                showStatus("Dotknij „${modeAction(mode)}”, żeby mówić dalej", modeLabel(mode), Phase.IDLE)
+                pendingRemove = null
+                followUpAfterReply = false
+                finish(mutableListOf())
+                return@launch
+            }
+            ToneGenerator(AudioManager.STREAM_MUSIC, 80).apply {
+                startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+                delay(300)
+                release()
+            }
+            voice.start()
+        }
+        return future
+    }
+
+    private inner class CarVoiceListener : VoiceInput.Listener {
+        override fun onLevel(level: Float) {}
+        override fun onPartial(text: String) {}
+
+        override fun onResult(text: String) {
+            // A chat conversation keeps the mic service for the next question; other modes end here.
+            if (voiceMode != VoiceMode.CHAT) MicService.stop(this@PlaybackService)
+            Log.i(TAG, "Voice heard: \"$text\"")
+            roomHeard = text
+            roomAnswer = ""
+            showStatus(if (voiceMode == VoiceMode.CHAT) "Myślę…" else "Szukam…", "„$text”", Phase.THINK)
+            scope.launch {
+                val (items, _) = when (voiceMode) {
+                    VoiceMode.CHAT -> chatRespond(text, fromVoice = true)
+                    VoiceMode.MY_LIST -> respond(text, fromVoice = true, Assistant.ListContext.MY_LIST)
+                    VoiceMode.ASSISTANT -> respond(text, fromVoice = true)
+                }
+                finish(items)
+            }
+        }
+
+        override fun onError(message: String) {
+            MicService.stop(this@PlaybackService)
+            Log.i(TAG, "Voice error: $message")
+            setVoiceStatus(message)
+            showStatus(message, modeLabel(voiceMode), Phase.IDLE)
+            setPhase(Phase.IDLE)
+            // Nothing (more) said: end the dialog, bring back what was playing; a pending delete is cancelled.
+            pendingRemove = null
+            followUpAfterReply = false
+            scope.launch { finish(mutableListOf()) }
+        }
+    }
+
+    /**
+     * Handles what the user said. With an API key: dialog with Claude, spoken reply first,
+     * then the item the assistant chose to play. Without a key: plain search, best result plays.
+     * Returns the items to play and the reply text.
+     */
+    private suspend fun respond(
+        text: String,
+        fromVoice: Boolean,
+        context: Assistant.ListContext = Assistant.ListContext.RESULTS,
+    ): Pair<MutableList<MediaItem>, String> {
+        voiceMode = if (context == Assistant.ListContext.MY_LIST) VoiceMode.MY_LIST else VoiceMode.ASSISTANT
+        lastShown = false
+
+        // Answer to "Czy na pewno skasować …?": "tak" deletes, anything else just cancels.
+        pendingRemove?.let { (id, listContext) ->
+            pendingRemove = null
+            followUpAfterReply = false
+            if (CONFIRM.containsMatchIn(text)) {
+                val title = Library.find(id)?.title.orEmpty()
+                val playlist = Playlists.get(Library.playlist.value)
+                when {
+                    // On a playlist, voice only takes the book off it; deleting for good is on the phone.
+                    listContext == Assistant.ListContext.MY_LIST && playlist != null -> Playlists.remove(id, playlist.id)
+                    listContext == Assistant.ListContext.MY_LIST -> Library.removeFromMyList(id)
+                    else -> Library.removeFromResults(id)
+                }
+                setVoiceStatus(if (playlist != null && listContext == Assistant.ListContext.MY_LIST) "Usunięto z playlisty: $title" else "Usunięto: $title")
+            } else {
+                setVoiceStatus("Nie usunięto")
+            }
+            return mutableListOf<MediaItem>() to ""
+        }
+
+        // Answer to "Minęło 5 dni. Przypomnieć, co było?"
+        pendingRecapOffer?.let { id ->
+            pendingRecapOffer = null
+            if (YES.containsMatchIn(text)) return recapItems(id, null)
+        }
+
+        // Short commands ("stop", "graj dwójkę"...) are instant and need no AI.
+        // Questions like "kim jest X" count as commands only while a book is playing / interrupted.
+        VoiceCommands.parse(text)?.takeUnless { it is VoiceCommands.Recap && currentBookId() == null }?.let { command ->
+            Log.i(TAG, "Voice command: $command")
+            followUpAfterReply = false
+            val result = runCommand(command, text, context)
+            // In the car the question is answered right away, without pressing anything.
+            if (pendingRemove != null && fromVoice) followUpAfterReply = result.first.isNotEmpty()
+            return result
+        }
+
+        // "pokaż kryminały" / "playlista dla dzieci": a playlist by name wins over the tag filters.
+        if (context == Assistant.ListContext.MY_LIST && text.split(Regex("\\s+")).size <= 5) {
+            Playlists.findSpoken(text)?.let { playlist ->
+                Library.setMyListFilter(null)
+                Library.selectPlaylist(playlist.id)
+                val count = Playlists.select(Library.myList.value, playlist.id).size
+                Log.i(TAG, "Voice playlist \"${playlist.name}\": $count")
+                setVoiceStatus("Playlista ${playlist.name} – ${booksLabel(count)}")
+                followUpAfterReply = false
+                return mutableListOf<MediaItem>() to ""
+            }
+        }
+
+        // Moja lista filters by genre / author / reader / length / progress: instant, from the saved tags.
+        if (context == Assistant.ListContext.MY_LIST) {
+            ListFilters.parse(text, Library.myList.value, Tags.all.value)?.let { filter ->
+                Log.i(TAG, "Local filter \"${filter.label}\": ${filter.ids.size}")
+                Library.setMyListFilter(filter)
+                setVoiceStatus("Filtr: ${filter.label} – ${filter.ids.size} pozycji")
+                followUpAfterReply = false
+                return mutableListOf<MediaItem>() to ""
+            }
+        }
+
+        if (!Settings.hasApiKey) {
+            setVoiceStatus("„$text” – szukam…")
+            val found = searchYouTube(text)
+            setVoiceStatus("„$text” – ${found.size} wyników")
+            val best = found.firstOrNull { it.uri.isNotEmpty() } ?: return mutableListOf<MediaItem>() to ""
+            val url = runCatching { withContext(Dispatchers.IO) { YouTube.audioUrl(best.uri) } }.getOrNull()
+                ?: return mutableListOf<MediaItem>() to ""
+            previousId = null
+            return mutableListOf(playable(best, null, url)) to ""
+        }
+
+        val resultsBefore = Library.results.value
+        setVoiceStatus("„$text” – myślę…")
+        val outcome = try {
+            withContext(Dispatchers.IO) { Assistant.turn(text, context) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Assistant failed", e)
+            // Spoken aloud, so short and human; details stay in the log.
+            val message = (e as? Assistant.SpokenError)?.message
+                ?: "Przepraszam, coś poszło nie tak. Spróbuj jeszcze raz."
+            Assistant.Outcome(message, null)
+        }
+        Log.i(
+            TAG,
+            "Assistant reply: \"${outcome.reply}\", play=${outcome.play?.id}, acted=${outcome.acted}, control=${outcome.control}",
+        )
+
+        when (outcome.control) {
+            Assistant.Control.PAUSE -> {
+                previousId = null
+                player.pause()
+            }
+            Assistant.Control.RESUME -> if (previousId == null) previousId = currentNonTransientId()
+            null -> {}
+        }
+
+        val items = mutableListOf<MediaItem>()
+        if (outcome.acted) {
+            // Results shown / playback chosen: no narration. In the car only a two-word cue,
+            // so the driver knows the list is ready without looking.
+            val shown = Library.results.value !== resultsBefore
+            lastShown = shown
+            val count = Library.results.value.size
+            val filter = Library.myListFilter.value
+            setVoiceStatus(
+                when {
+                    shown -> "„$text” – $count wyników"
+                    context == Assistant.ListContext.MY_LIST && filter != null ->
+                        "Filtr: ${filter.label} – ${Library.visibleMyList().size} pozycji"
+                    else -> "„$text”"
+                }
+            )
+            if (fromVoice && shown && outcome.play == null) replyItem("$count wyników")?.let { items += it }
+        } else {
+            setVoiceStatus(outcome.reply)
+            replyItem(outcome.reply)?.let { items += it }
+        }
+        outcome.play?.let { entry ->
+            previousId = null
+            runCatching { items += resolveEntry(entry) }.onFailure { Log.w(TAG, "Cannot resolve ${entry.id}", it) }
+        }
+        // Keep the dialog going until something plays.
+        followUpAfterReply = fromVoice && outcome.play == null && outcome.control == null && items.isNotEmpty()
+        return items to outcome.reply
+    }
+
+    /**
+     * A playable item with a stream URL. Without network, an item that is (partly) in the cache
+     * still plays: the cache key is the item id, so any URI works for the cached bytes.
+     */
+    private suspend fun resolveEntry(entry: Entry): MediaItem {
+        val url = if (YouTube.isYouTube(entry)) {
+            try {
+                withContext(Dispatchers.IO) { YouTube.audioUrl(entry.uri) }
+            } catch (e: Exception) {
+                if (MediaCache.cachedBytes(entry.id) <= 0) throw e
+                Log.i(TAG, "Offline: playing ${entry.id} from the cache")
+                "https://offline.lektor/${entry.id}"
+            }
+        } else {
+            entry.uri
+        }
+        return playable(entry, null, url)
+    }
+
+    /** Local commands; the interrupted book resumes afterwards unless the command was pause or play. */
+    private suspend fun runCommand(
+        command: VoiceCommands.Command,
+        text: String,
+        context: Assistant.ListContext,
+    ): Pair<MutableList<MediaItem>, String> {
+        val done = mutableListOf<MediaItem>()
+        // Numbers refer to the list on screen.
+        val visible = if (context == Assistant.ListContext.MY_LIST) Library.visibleMyList() else Library.results.value
+        when (command) {
+            is VoiceCommands.Recap -> {
+                val id = currentBookId() ?: return done to ""
+                return recapItems(id, command.question)
+            }
+            VoiceCommands.ShowAll -> {
+                Library.setMyListFilter(null)
+                Library.selectPlaylist(Playlists.ALL)
+                setVoiceStatus("Cała Moja lista")
+                if (previousId == null && player.isPlaying) previousId = currentNonTransientId()
+            }
+            is VoiceCommands.Remove -> {
+                val entry = visible.getOrNull(command.number - 1)
+                val msg = if (entry == null) {
+                    "Nie ma pozycji ${command.number}."
+                } else {
+                    // Deleting by voice asks first; only "tak" confirms (see respond()).
+                    pendingRemove = entry.id to context
+                    val playlist = Playlists.get(Library.playlist.value)
+                    if (context == Assistant.ListContext.MY_LIST && playlist != null) {
+                        "Usunąć z playlisty ${playlist.name}: ${shortTitle(entry.title)}?"
+                    } else {
+                        "Czy na pewno skasować: ${shortTitle(entry.title)}?"
+                    }
+                }
+                setVoiceStatus(msg)
+                replyItem(msg)?.let { done += it }
+                return done to msg
+            }
+            VoiceCommands.Pause -> {
+                previousId = null
+                player.pause()
+                setVoiceStatus("Zatrzymano")
+            }
+            VoiceCommands.Resume -> {
+                if (previousId == null) previousId = currentNonTransientId()
+                setVoiceStatus("Wznawiam")
+            }
+            VoiceCommands.Forward, VoiceCommands.Back -> {
+                val delta = if (command == VoiceCommands.Forward) 30_000L else -15_000L
+                val id = previousId ?: currentNonTransientId()
+                if (id != null) {
+                    Positions.save(id, (Positions.get(id) + delta).coerceAtLeast(10_000L), 0)
+                    previousId = id
+                }
+            }
+            VoiceCommands.Faster, VoiceCommands.Slower -> {
+                val speed = player.playbackParameters.speed + if (command == VoiceCommands.Faster) 0.25f else -0.25f
+                player.setPlaybackSpeed(speed.coerceIn(0.75f, 2.0f))
+                if (previousId == null) previousId = currentNonTransientId()
+            }
+            is VoiceCommands.Play -> {
+                val list = if (command.fromMyList) Library.visibleMyList() else visible
+                val entry = list.getOrNull(command.number - 1)
+                if (entry == null) {
+                    val msg = "Nie ma pozycji ${command.number}."
+                    setVoiceStatus(msg)
+                    replyItem(msg)?.let { done += it }
+                    return done to msg
+                }
+                previousId = null
+                setVoiceStatus("„$text” – gram")
+                runCatching { done += resolveEntry(entry) }.onFailure { Log.w(TAG, "Cannot resolve ${entry.id}", it) }
+            }
+            is VoiceCommands.Save -> {
+                // Saving makes sense only from Wyniki.
+                val entry = Library.results.value.getOrNull(command.number - 1)
+                if (entry != null) Library.moveToMyList(entry.id)
+                setVoiceStatus(if (entry != null) "Zapisano: ${entry.title}" else "Nie ma pozycji ${command.number}")
+            }
+        }
+        return done to ""
+    }
+
+    /** The book being listened to, also while a voice request has paused it. */
+    private fun currentBookId(): String? = previousId ?: currentNonTransientId()
+
+    /**
+     * Spoken, spoiler-free reminder (or answer to [question]) for book [id]; the book then resumes
+     * a few seconds earlier than it stopped, so the thread is easy to pick up.
+     */
+    private suspend fun recapItems(id: String, question: String?): Pair<MutableList<MediaItem>, String> {
+        val entry = Library.find(id)
+        val items = mutableListOf<MediaItem>()
+        if (entry == null) {
+            val msg = "Nie wiem, co to za książka."
+            replyItem(msg)?.let { items += it }
+            return items to msg
+        }
+        val position = Positions.get(id).takeIf { it > 0 }
+            ?: if (player.currentMediaItem?.mediaId == id) player.currentPosition else 0L
+        val duration = Positions.duration(id).takeIf { it > 0 } ?: (entry.durationMinutes()?.let { it * 60_000L } ?: 0L)
+        setVoiceStatus(if (question == null) "Przypominam…" else "„$question” – myślę…")
+        val text = try {
+            withContext(Dispatchers.IO) { Assistant.recap(entry, position, duration, question) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Recap failed", e)
+            (e as? Assistant.SpokenError)?.message ?: "Przepraszam, nie udało się przypomnieć."
+        }
+        Log.i(TAG, "Recap: \"$text\"")
+        setVoiceStatus(text)
+        if (question == null && position > 20_000) Positions.save(id, position - 10_000, duration)
+        if (previousId == null) previousId = id
+        followUpAfterReply = false
+        replyItem(text)?.let { items += it }
+        return items to text
+    }
+
+    /**
+     * In the car, when a started book is resumed after a longer break, ask first:
+     * "Minęło 5 dni. Przypomnieć, co było?" - "tak" gives the reminder, anything else / silence
+     * just continues the book. Returns null when the offer does not apply.
+     */
+    private fun recapOfferAfterBreak(
+        items: List<MediaItem>,
+        controller: MediaSession.ControllerInfo,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition>? {
+        if (controller.packageName != ANDROID_AUTO_PACKAGE || !Settings.hasApiKey) return null
+        val id = items.singleOrNull()?.mediaId?.takeUnless { isTransient(it) } ?: return null
+        val last = Positions.lastPlayed(id)
+        if (Positions.get(id) <= 0 || last <= 0) return null
+        val days = ((System.currentTimeMillis() - last) / TimeUnit.DAYS.toMillis(1)).toInt()
+        if (days < RECAP_OFFER_AFTER_DAYS) return null
+
+        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        scope.launch {
+            previousId = id
+            pendingRecapOffer = id
+            voiceMode = VoiceMode.ASSISTANT
+            val offer = replyItem("Minęło $days dni. Przypomnieć, co było?")
+            if (offer != null) {
+                followUpAfterReply = true
+                future.set(MediaSession.MediaItemsWithStartPosition(listOf(offer), 0, 0))
+            } else {
+                // No speech engine: just continue the book.
+                pendingRecapOffer = null
+                previousId = null
+                val book = runCatching { resolveOne(items.single()) }.getOrNull()
+                future.set(MediaSession.MediaItemsWithStartPosition(listOfNotNull(book), 0, Positions.get(id)))
+            }
+        }
+        return future
+    }
+
+    /** Phone mini player / card / car button: recap the current book, or book [id] and then play it. */
+    private fun recapFromButton(id: String?) {
+        capturePrevious(player.isPlaying)
+        val target = id ?: currentBookId() ?: return
+        if (id != null) previousId = id
+        player.pause()
+        voiceMode = VoiceMode.ASSISTANT
+        scope.launch { finish(recapItems(target, null).first) }
+    }
+
+    private fun isTransient(id: String) =
+        id.startsWith(REPLY_PREFIX) || id.startsWith(CHAT_PREFIX) || id.startsWith("rec:") || id == VOICE_STATUS_ID
+
+    private fun currentNonTransientId(): String? =
+        player.currentMediaItem?.mediaId?.takeUnless { isTransient(it) }
+
+    /** Remembers the book/podcast a voice request interrupts (only if it was actually playing). */
+    private fun capturePrevious(wasPlaying: Boolean) {
+        val id = currentNonTransientId() ?: return
+        if (!wasPlaying) return
+        savePosition()
+        previousId = id
+    }
+
+    /**
+     * Ends a voice request: unless the dialog continues, the interrupted item is queued after
+     * whatever was produced (spoken reply, cue) - or alone, at its saved position.
+     */
+    private suspend fun finish(items: MutableList<MediaItem>) {
+        if (!followUpAfterReply) {
+            previousId?.let { id ->
+                previousId = null
+                runCatching { resolveOne(MediaItem.Builder().setMediaId(id).build()) }.getOrNull()?.let { items += it }
+            }
+        }
+        deliver(items)
+    }
+
+    /** The AI reply as a short audio item: plays through the car speakers, its text shows as the title. */
+    private suspend fun replyItem(text: String): MediaItem? {
+        if (text.isBlank()) return null
+        cacheDir.listFiles { f -> f.name.startsWith("reply_") }?.forEach { it.delete() }
+        val file = java.io.File(cacheDir, "reply_${System.currentTimeMillis()}.wav")
+        if (!speech.toFile(text, file)) return null
+        return MediaItem.Builder()
+            .setMediaId(REPLY_PREFIX + file.name)
+            .setUri(Uri.fromFile(file))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(text)
+                    .setArtist("Lektor")
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .build()
+            )
+            .build()
+    }
+
+    /** Hands the items to whoever waits (Android Auto's play request), or plays them directly. */
+    private fun deliver(items: MutableList<MediaItem>) {
+        val waiting = pendingVoice
+        pendingVoice = null
+        voiceTurnActive = false
+        if (waiting != null) {
+            waiting.set(items)
+        } else if (items.isNotEmpty()) {
+            val first = items.first().mediaId
+            player.setMediaItems(items, 0, if (isTransient(first)) 0L else Positions.get(first))
+            player.prepare()
+            player.play()
+        } else if (player.currentMediaItem?.mediaId == VOICE_STATUS_ID) {
+            // Nothing to play: the status screen stays with its message, without a running timer.
+            player.pause()
+        }
+    }
+
+    /** Shown as the subtitle of the voice item of the current mode, so the driver sees what was heard. */
+    private fun setVoiceStatus(status: String) {
+        when (voiceMode) {
+            VoiceMode.CHAT -> {
+                chatStatus = status
+                session.notifyChildrenChanged(CHAT, ChatLog.messages.value.size + 1, null)
+            }
+            VoiceMode.MY_LIST -> {
+                myListStatus = status
+                session.notifyChildrenChanged(MY_LIST, Library.visibleMyList().size + 1, null)
+            }
+            VoiceMode.ASSISTANT -> {
+                voiceStatus = status
+                session.notifyChildrenChanged(RESULTS, Library.results.value.size + 1, null)
+            }
+        }
+    }
+
+    /** Asks the AI (in the background, once per item) for genre/author/reader of saved items. */
+    private fun describeMissing() {
+        if (tagging || !Settings.hasApiKey) return
+        val missing = Library.myList.value.filter { Tags.get(it.id) == null && it.uri.isNotEmpty() }.take(20)
+        if (missing.isEmpty()) return
+        tagging = true
+        scope.launch {
+            try {
+                val tags = withContext(Dispatchers.IO) { Assistant.describe(missing) }
+                Tags.putAll(tags)
+            } catch (e: Exception) {
+                Log.w(TAG, "Describing items failed", e)
+            } finally {
+                tagging = false
+            }
+        }
+    }
+
+    private fun myListTalkItem(): MediaItem {
+        val filter = Library.myListFilter.value
+        val playlist = Playlists.get(Library.playlist.value)?.name
+            ?: Library.playlist.value.takeIf { it == Playlists.LISTENING }?.let { Playlists.label(it) }
+        val title = listOfNotNull(
+            "Mów",
+            playlist?.let { "playlista: $it" },
+            filter?.let { "filtr: ${it.label}" },
+        ).joinToString(" · ")
+        return MediaItem.Builder()
+            .setMediaId(MY_LIST_TALK_ID)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setSubtitle(myListStatus)
+                    .setArtworkUri(ArtworkProvider.forIcon("mic"))
+                    .setExtras(Bundle().apply { putString(AutoHints.GROUP_TITLE, SHORTCUTS_GROUP) })
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .build()
+            )
+            .build()
+    }
+
+    /**
+     * Free chat: the AI just answers (spoken). The exchange is kept in [ChatLog] so the answer
+     * can be replayed from the car's "Czat" tab; after a spoken question the dialog continues.
+     */
+    private suspend fun chatRespond(text: String, fromVoice: Boolean): Pair<MutableList<MediaItem>, String> {
+        voiceMode = VoiceMode.CHAT
+        // "dzięki", "koniec"…: the conversation ends, whatever was playing comes back.
+        if (text.trim().split(Regex("\\s+")).size <= 4 && CHAT_END.containsMatchIn(text)) {
+            Log.i(TAG, "Chat ended by \"$text\"")
+            endConversation()
+            setVoiceStatus("Rozmowa zakończona")
+            return mutableListOf<MediaItem>() to ""
+        }
+        val answer = if (!Settings.hasApiKey) {
+            "Czat wymaga klucza API. Wpisz go w ustawieniach na telefonie."
+        } else {
+            setVoiceStatus("„$text” – myślę…")
+            try {
+                withContext(Dispatchers.IO) {
+                    // Fresh place if it can be read now (phone screen on, or the mic service still running).
+                    Where.refresh(this@PlaybackService, waitMs = 1_500)
+                    Assistant.chat(text)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Chat failed", e)
+                (e as? Assistant.SpokenError)?.message ?: "Przepraszam, coś poszło nie tak. Spróbuj jeszcze raz."
+            }
+        }
+        Log.i(TAG, "Chat answer: \"$answer\"")
+        roomAnswer = answer
+
+        val id = System.currentTimeMillis().toString()
+        val file = java.io.File(cacheDir, "chat_$id.wav")
+        val spoken = speech.toFile(answer, file)
+        val message = ChatMessage(id, text, answer, file.takeIf { spoken })
+        ChatLog.add(message)
+        setVoiceStatus("Ostatnio: „$text”")
+
+        val item = chatItem(message)
+        followUpAfterReply = fromVoice && item != null && Settings.hasApiKey
+        if (!followUpAfterReply) endConversation()
+        return listOfNotNull(item).toMutableList() to answer
+    }
+
+    /**
+     * A chat answer as a playable item (question as title, answer as subtitle), with the "Odpowiadam"
+     * cover. [inList]: shown in the Czat history under the tiles, as a list row.
+     */
+    private fun chatItem(message: ChatMessage, inList: Boolean = false): MediaItem? {
+        val audio = message.audio ?: return null
+        return MediaItem.Builder()
+            .setMediaId(CHAT_PREFIX + message.id)
+            .setUri(Uri.fromFile(audio))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(message.question)
+                    .setSubtitle(message.answer)
+                    .setArtist(message.answer)
+                    .setArtworkUri(ArtworkProvider.forIcon(Phase.SPEAK.cover))
+                    .apply {
+                        if (inList) setExtras(Bundle().apply {
+                            putString(AutoHints.GROUP_TITLE, "Historia")
+                            putInt(AutoHints.SINGLE_ITEM_STYLE, AutoHints.LIST)
+                        })
+                    }
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .build()
+            )
+            .build()
+    }
+
+    private fun chatTalkItem(): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(CHAT_ID)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Zapytaj AI")
+                    .setSubtitle(chatStatus)
+                    .setArtworkUri(ArtworkProvider.forIcon("mic"))
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .build()
+            )
+            .build()
+
+    /** Which voice mode a tapped pseudo-item starts, or null for normal items. */
+    private fun voiceModeFor(items: List<MediaItem>): VoiceMode? = when {
+        items.any { it.mediaId == TALK_ID } -> VoiceMode.ASSISTANT
+        items.any { it.mediaId == CHAT_ID || it.mediaId == CHAT_THINK_ID || it.mediaId == CHAT_SPEAK_ID } -> VoiceMode.CHAT
+        items.any { it.mediaId == MY_LIST_TALK_ID } -> VoiceMode.MY_LIST
+        else -> null
+    }
+
+    /** Custom buttons: play whatever the voice search or the mic test produced. */
+    private fun playWhenFound(future: ListenableFuture<MutableList<MediaItem>>) {
+        future.addListener({
+            val items = future.get()
+            if (items.isNotEmpty()) {
+                player.setMediaItems(items)
+                player.prepare()
+                player.play()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun nextSpeed() {
+        val current = player.playbackParameters.speed
+        val index = SPEEDS.indices.minBy { abs(SPEEDS[it] - current) }
+        player.setPlaybackSpeed(SPEEDS[(index + 1) % SPEEDS.size])
+    }
+
+    /** A voice turn or an AI answer is on the player screen (not a book). */
+    private fun voiceOnScreen(): Boolean {
+        val id = if (::player.isInitialized) player.currentMediaItem?.mediaId else null
+        return id == VOICE_STATUS_ID || id?.startsWith(CHAT_PREFIX) == true || id?.startsWith(REPLY_PREFIX) == true
+    }
+
+    /**
+     * Player buttons: for a book all of them; during a conversation / AI answer only the mic
+     * ("Słucham" - interrupt and ask again), so the car screen stays clear.
+     */
+    private fun customLayout(): ImmutableList<CommandButton> {
+        val speed = if (::player.isInitialized) player.playbackParameters.speed else 1.0f
+        if (voiceOnScreen()) {
+            return ImmutableList.of(
+                CommandButton.Builder()
+                    .setDisplayName("Słucham")
+                    .setIconResId(R.drawable.ic_mic)
+                    .setSessionCommand(CMD_TALK)
+                    .build(),
+            )
+        }
+        return ImmutableList.of(
+            CommandButton.Builder()
+                .setDisplayName(getString(R.string.action_talk))
+                .setIconResId(R.drawable.ic_mic)
+                .setSessionCommand(CMD_TALK)
+                .build(),
+            CommandButton.Builder()
+                .setDisplayName("Przypomnij")
+                .setIconResId(R.drawable.ic_history)
+                .setSessionCommand(CMD_RECAP)
+                .build(),
+            CommandButton.Builder()
+                .setDisplayName(getString(R.string.action_save))
+                .setIconResId(R.drawable.ic_save)
+                .setSessionCommand(CMD_SAVE)
+                .build(),
+            CommandButton.Builder()
+                .setDisplayName("Szybkość ${"%.2f".format(speed).trimEnd('0').trimEnd('.', ',')}×")
+                .setIconResId(R.drawable.ic_speed)
+                .setSessionCommand(CMD_SPEED)
+                .build(),
+        )
+    }
+
+    private fun numberedResults(): List<MediaItem> =
+        Library.results.value.mapIndexed { i, e -> playable(e, i + 1) }
+
+    /** [childrenStyle]: how Android Auto lays out this folder's items (list or grid of tiles). */
+    private fun folder(id: String, title: String, childrenStyle: Int = AutoHints.LIST): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                    .setExtras(Bundle().apply {
+                        putInt(AutoHints.PLAYABLE_STYLE, childrenStyle)
+                        putInt(AutoHints.BROWSABLE_STYLE, childrenStyle)
+                    })
+                    .build()
+            )
+            .build()
+
+    private fun talkItem(): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(TALK_ID)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Szukaj głosem")
+                    .setSubtitle(voiceStatus)
+                    .setArtworkUri(ArtworkProvider.forIcon("mic"))
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .build()
+            )
+            .build()
+
+    /** Subtitle with how much is ready without coverage ("⬇ 2 h 10 min zapasu" / "⬇ cała"), as on the phone. */
+    private fun carSubtitle(e: Entry): String = Offline.label(e)?.let { "${e.subtitle} · $it" } ?: e.subtitle
+
+    /** Moja lista for the car: started items first under "Słuchane teraz", the rest under "Do posłuchania". */
+    /** Tile next to "Mów" on Moja lista: opens the playlists (as on the phone, they are part of Moja lista). */
+    private fun playlistsTile(): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(PLAYLISTS)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("${getString(R.string.tab_playlists)} (${Playlists.all.value.size})")
+                    .setArtworkUri(ArtworkProvider.forIcon("playlists"))
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                    .setExtras(Bundle().apply { putString(AutoHints.GROUP_TITLE, SHORTCUTS_GROUP) })
+                    .build()
+            )
+            .build()
+
+    /** "Słucham" first, then the user's playlists in their order; each opens as a grid of its books. */
+    private fun playlistFolders(): List<MediaItem> {
+        val list = Library.myList.value
+        val ids = listOf(Playlists.LISTENING) + Playlists.all.value.map { it.id }
+        val folders = ids.map { id ->
+            folder(PLAYLIST_PREFIX + id, "${Playlists.label(id)} (${Playlists.select(list, id).size})", AutoHints.GRID)
+        }
+        return if (Playlists.all.value.isEmpty()) folders + playlistHint() else folders
+    }
+
+    /** Shown while there are no playlists yet: where to make them. */
+    private fun playlistHint(): MediaItem =
+        MediaItem.Builder()
+            .setMediaId("info:playlists")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Playlisty zakładasz na telefonie")
+                    .setSubtitle("Przytrzymaj książkę na Mojej liście")
+                    .setIsBrowsable(false)
+                    .setIsPlayable(false)
+                    .build()
+            )
+            .build()
+
+    /** Books of one playlist, ordered like Moja lista (listened recently first); no numbers here. */
+    private fun playlistItems(id: String): List<MediaItem> =
+        Library.visible(Playlists.select(Library.myList.value, id), null).map { e ->
+            playable(e, null, group = if (Positions.get(e.id) > 0) "Słuchane teraz" else "Do posłuchania")
+        }
+
+    private fun notifyPlaylists() {
+        session.notifyChildrenChanged(PLAYLISTS, Playlists.all.value.size + 1, null)
+        (listOf(Playlists.LISTENING) + Playlists.all.value.map { it.id }).forEach {
+            session.notifyChildrenChanged(PLAYLIST_PREFIX + it, Playlists.select(Library.myList.value, it).size, null)
+        }
+    }
+
+    private fun myListItems(): List<MediaItem> =
+        Library.visibleMyList().mapIndexed { i, e ->
+            playable(e, i + 1, group = if (Positions.get(e.id) > 0) "Słuchane teraz" else "Do posłuchania")
+        }
+
+    /**
+     * [number] prefixes the title on lists so "graj pozycję 5" maps to what the driver sees.
+     * [streamUrl] is set only when actually playing; browse items of YouTube entries carry no URI.
+     * [group] puts the item under a heading in Android Auto. Progress is shown as a bar on the tile.
+     */
+    private fun playable(e: Entry, number: Int?, streamUrl: String? = null, group: String? = null): MediaItem {
+        val youTube = YouTube.isYouTube(e)
+        val uri = streamUrl ?: if (youTube) null else e.uri.ifEmpty { null }
+        val extras = Bundle().apply {
+            group?.let { putString(AutoHints.GROUP_TITLE, it) }
+            when {
+                Offline.progress.value.containsKey(e.id) -> putLong(AutoHints.DOWNLOAD_STATUS, AutoHints.DOWNLOADING)
+                Offline.isComplete(e.id) -> putLong(AutoHints.DOWNLOAD_STATUS, AutoHints.DOWNLOADED)
+            }
+            when {
+                Positions.isFinished(e.id) -> putInt(AutoHints.COMPLETION_STATUS, AutoHints.FULLY_PLAYED)
+                Positions.get(e.id) > 0 -> {
+                    putInt(AutoHints.COMPLETION_STATUS, AutoHints.PARTIALLY_PLAYED)
+                    Positions.progress(e)?.let { putDouble(AutoHints.COMPLETION_PERCENTAGE, it.toDouble()) }
+                }
+            }
+        }
+        return MediaItem.Builder()
+            .setMediaId(e.id)
+            .setUri(uri)
+            // YouTube URLs change on every resolve; the cache is keyed by the item instead.
+            .setCustomCacheKey(e.id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(if (number != null) "$number. ${e.title}" else e.title)
+                    .setArtist(carSubtitle(e))
+                    .setSubtitle(carSubtitle(e))
+                    .setArtworkUri(ArtworkProvider.forUrl(e.artwork))
+                    .setIsBrowsable(false)
+                    .setIsPlayable(youTube || e.uri.isNotEmpty())
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)
+                    .setExtras(extras)
+                    .build()
+            )
+            .build()
+    }
+}
+
+/** Android Auto browse hints (MediaDescription extras understood by the car's media UI). */
+private object AutoHints {
+    const val BROWSABLE_STYLE = "android.media.browse.CONTENT_STYLE_BROWSABLE_HINT"
+    const val PLAYABLE_STYLE = "android.media.browse.CONTENT_STYLE_PLAYABLE_HINT"
+    const val GROUP_TITLE = "android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT"
+    const val LIST = 1
+    const val SINGLE_ITEM_STYLE = "android.media.browse.CONTENT_STYLE_SINGLE_ITEM_HINT"
+    const val GRID = 2
+
+    const val COMPLETION_STATUS = "android.media.extra.PLAYBACK_STATUS"
+    const val PARTIALLY_PLAYED = 1
+    const val FULLY_PLAYED = 2
+
+    const val DOWNLOAD_STATUS = "android.media.extra.DOWNLOAD_STATUS"
+    const val DOWNLOADING = 1L
+    const val DOWNLOADED = 2L
+    const val COMPLETION_PERCENTAGE = "androidx.media.MediaItem.Extras.COMPLETION_PERCENTAGE"
+
+    /** Root defaults: tabs as tabs, items as lists (Moja lista overrides with a grid). */
+    fun rootExtras() = Bundle().apply {
+        putInt(BROWSABLE_STYLE, LIST)
+        putInt(PLAYABLE_STYLE, LIST)
+    }
+}

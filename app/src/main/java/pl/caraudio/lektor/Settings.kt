@@ -1,0 +1,71 @@
+package pl.caraudio.lektor
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** User settings; API keys are typed in by the user on the phone and stay on the device. */
+object Settings {
+    enum class Provider { OPENAI, ANTHROPIC }
+
+    const val DEFAULT_OPENAI_MODEL = "gpt-5-mini"
+
+    private lateinit var prefs: SharedPreferences
+
+    @Synchronized
+    fun init(context: Context) {
+        if (::prefs.isInitialized) return
+        prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    }
+
+    var provider: Provider
+        get() = runCatching { Provider.valueOf(prefs.getString("provider", null)!!) }.getOrDefault(Provider.OPENAI)
+        set(value) = prefs.edit().putString("provider", value.name).apply()
+
+    // A key typed in the app wins; otherwise the one from local.properties baked into the build.
+    var anthropicKey: String
+        get() = prefs.getString("anthropic_api_key", "").orEmpty().ifBlank { BuildConfig.ANTHROPIC_API_KEY }
+        set(value) = prefs.edit().putString("anthropic_api_key", value.trim()).apply()
+
+    var openAiKey: String
+        get() = prefs.getString("openai_api_key", "").orEmpty().ifBlank { BuildConfig.OPENAI_API_KEY }
+        set(value) = prefs.edit().putString("openai_api_key", value.trim()).apply()
+
+    var openAiModel: String
+        get() = prefs.getString("openai_model", null)?.ifBlank { null } ?: DEFAULT_OPENAI_MODEL
+        set(value) = prefs.edit().putString("openai_model", value.trim()).apply()
+
+    /** How far ahead the player downloads while streaming (tunnels, gaps in coverage). */
+    val BUFFER_CHOICES = listOf(1, 5, 10, 20, 30)
+
+    var bufferMinutes: Int
+        get() = prefs.getInt("buffer_minutes", 10)
+        set(value) = prefs.edit().putInt("buffer_minutes", value).apply()
+
+    /** Automatic download ahead for books being listened to: 0 = off. */
+    val AHEAD_CHOICES = listOf(0, 2, 5)
+
+    var aheadHours: Int
+        get() = prefs.getInt("ahead_hours", 2)
+        set(value) = prefs.edit().putInt("ahead_hours", value).apply()
+
+    var wifiOnly: Boolean
+        get() = prefs.getBoolean("wifi_only", true)
+        set(value) = prefs.edit().putBoolean("wifi_only", value).apply()
+
+    /** Space for played/downloaded audio; oldest goes first above it. */
+    val CACHE_CHOICES = listOf(1, 2, 5, 10)
+
+    var cacheLimitGb: Int
+        get() = prefs.getInt("cache_limit_gb", 2)
+        set(value) = prefs.edit().putInt("cache_limit_gb", value).apply()
+
+    var lightTheme: Boolean
+        get() = prefs.getBoolean("light_theme", false)
+        set(value) = prefs.edit().putBoolean("light_theme", value).apply()
+
+    /** Key of the currently selected provider. */
+    val apiKey: String
+        get() = if (provider == Provider.OPENAI) openAiKey else anthropicKey
+
+    val hasApiKey: Boolean get() = apiKey.isNotBlank()
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lektor</string>
+    <string name="tab_my_list">Moja lista</string>
+    <string name="tab_playlists">Playlisty</string>
+    <string name="tab_results">Szukaj</string>
+    <string name="tab_chat">Czat</string>
+    <string name="action_talk">Szukaj głosem</string>
+    <string name="action_save">Zapisz na stałe</string>
+    <string name="mic_channel">Nagrywanie</string>
+    <string name="mic_notification">Słucham…</string>
+</resources>
