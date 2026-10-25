@@ -215,6 +215,10 @@ class PlaybackService : MediaLibraryService() {
             .setSeekBackIncrementMs(15_000)
             .setSeekForwardIncrementMs(30_000)
             .build()
+        // Audio only: some fairy tales come as MP4 with picture; never decode the video track.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .build()
         player.addListener(PositionKeeper())
 
         session = MediaLibrarySession.Builder(this, WheelButtonsPlayer(player), Callback())

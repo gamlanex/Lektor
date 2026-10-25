@@ -17,6 +17,7 @@ import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.VideoStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
@@ -82,11 +83,20 @@ object YouTube {
         }
         ensureInit()
         val info = StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
-        val best = pickAudio(info.audioStreams)
+        // "Made for kids" videos (many fairy tales) come without separate audio streams, only one
+        // progressive MP4 with sound: play that, the player keeps just its audio track.
+        val url = pickAudio(info.audioStreams)?.content
+            ?: pickMuxed(info.videoStreams)?.content
             ?: throw IllegalStateException("Brak strumienia audio dla $pageUrl")
-        streamCache[pageUrl] = best.content to System.currentTimeMillis()
-        return best.content
+        streamCache[pageUrl] = url to System.currentTimeMillis()
+        return url
     }
+
+    /** Smallest progressive video-with-sound stream (less data; the picture is not shown anyway). */
+    private fun pickMuxed(streams: List<VideoStream>): VideoStream? =
+        streams
+            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && !it.isVideoOnly }
+            .minByOrNull { it.height.takeIf { h -> h > 0 } ?: Int.MAX_VALUE }
 
     /** Original-language track, progressive HTTP, M4A preferred (widest device support), highest bitrate. */
     private fun pickAudio(streams: List<AudioStream>): AudioStream? =
