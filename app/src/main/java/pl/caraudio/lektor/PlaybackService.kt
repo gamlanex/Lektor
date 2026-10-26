@@ -545,6 +545,21 @@ class PlaybackService : MediaLibraryService() {
             listenFromButton()
         }
 
+        /**
+         * ⏸ while an AI answer (recap, chat, reply) is being read: cut it short and go straight back to
+         * the book it interrupted, at its place. Pausing a book stays a plain pause.
+         */
+        override fun pause() {
+            val id = currentMediaItem?.mediaId
+            // (Not while still listening / thinking: that turn finishes on its own.)
+            if (id != null && !voiceTurnActive && (id.startsWith(REPLY_PREFIX) || id.startsWith(CHAT_PREFIX) || id == VOICE_STATUS_ID)) {
+                Diag.log("Pause during an answer: back to the book")
+                stopAnswer()
+                return
+            }
+            super.pause()
+        }
+
         // Logged only, to see what a car sends for its buttons.
         override fun seekBack() {
             Diag.log("Player: seekBack")
@@ -773,6 +788,36 @@ class PlaybackService : MediaLibraryService() {
             it.write(ByteArray(dataBytes))
         }
         return file
+    }
+
+    /**
+     * Ends an answer at once: the dialog is over, and the book queued after the answer (or the one it
+     * interrupted) plays on from its saved place; with no book, playback just stops.
+     */
+    private fun stopAnswer() {
+        endConversation()
+        voiceTurnActive = false
+        val next = (player.currentMediaItemIndex + 1 until player.mediaItemCount)
+            .firstOrNull { !isTransient(player.getMediaItemAt(it).mediaId) }
+        if (next != null) {
+            val id = player.getMediaItemAt(next).mediaId
+            player.seekTo(next, Positions.get(id))
+            player.play()
+            previousId = null
+            return
+        }
+        val book = previousId?.let { Library.find(it) }
+        previousId = null
+        if (book == null) {
+            player.pause()
+            return
+        }
+        scope.launch {
+            val item = runCatching { resolveOne(MediaItem.Builder().setMediaId(book.id).build()) }.getOrNull() ?: return@launch
+            player.setMediaItems(listOf(item), 0, Positions.get(book.id))
+            player.prepare()
+            player.play()
+        }
     }
 
     /** Uses the mode last spoken to in the car (search by default); ignored while already listening. */
