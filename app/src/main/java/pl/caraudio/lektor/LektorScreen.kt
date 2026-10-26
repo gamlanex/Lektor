@@ -378,7 +378,8 @@ fun LektorScreen(controller: MediaController?) {
     LaunchedEffect(controller) {
         while (true) {
             player = controller?.toUi()
-            delay(500)
+            ServicePhase.name = controller?.sessionExtras?.getString(PlaybackService.EXTRA_PHASE) ?: "IDLE"
+            delay(300)
         }
     }
 
@@ -534,7 +535,8 @@ fun LektorScreen(controller: MediaController?) {
                 .fillMaxSize()
         ) {
             SearchBar(
-                state = state,
+                // Listening started by ⏮ / headset (in the service) pulses here as well.
+                state = if (state == SearchState.IDLE && ServicePhase.name == "LISTEN") SearchState.LISTENING else state,
                 chat = tab == Tab.CHAT,
                 myList = tab == Tab.MY_LIST,
                 accent = tab.color,
@@ -1302,22 +1304,34 @@ private fun ListenProgress(entry: Entry) {
 /** Started, not finished: the card offers "Przypomnij" at its right edge, under the buttons. */
 private fun canRecap(entry: Entry) = Positions.progress(entry) != null && !Positions.isFinished(entry.id)
 
+/**
+ * The service's voice phase (IDLE / LISTEN / THINK / SPEAK), polled with the player state: while it is
+ * not IDLE, "Przypomnij" is greyed out with a spinner, and listening shows on the search bar too.
+ */
+private object ServicePhase {
+    var name by mutableStateOf("IDLE")
+    val busy get() = name != "IDLE"
+}
+
 @Composable
 private fun RecapButton(onRecap: () -> Unit) {
-        Surface(
-            onClick = onRecap,
-            shape = RoundedCornerShape(10.dp),
-            color = Color.Transparent,
-            border = BorderStroke(1.dp, LektorColors.MyList),
-        ) {
-            Text(
-                "Przypomnij",
-                style = MaterialTheme.typography.labelMedium,
-                color = LektorColors.MyList,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            )
+    val busy = ServicePhase.busy
+    val color = if (busy) LektorColors.TextDim.copy(alpha = 0.5f) else LektorColors.MyList
+    Surface(
+        onClick = onRecap,
+        enabled = !busy,
+        shape = RoundedCornerShape(10.dp),
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, color),
+    ) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (busy) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = color)
+                Spacer(Modifier.width(6.dp))
+            }
+            Text("Przypomnij", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
         }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1613,8 +1627,15 @@ private fun MiniPlayer(ui: PlayerUi, controller: MediaController?, onHide: () ->
                 IconButton(onClick = { controller?.seekForward() }, modifier = Modifier.size(56.dp)) {
                     Icon(Icons.Rounded.Forward30, "Do przodu 30 s", modifier = Modifier.size(32.dp))
                 }
-                IconButton(onClick = { controller?.sendCustomCommand(PlaybackService.CMD_RECAP, Bundle.EMPTY) }) {
-                    Icon(Icons.Rounded.History, "Przypomnij, co było", tint = LektorColors.TextDim)
+                IconButton(
+                    onClick = { controller?.sendCustomCommand(PlaybackService.CMD_RECAP, Bundle.EMPTY) },
+                    enabled = !ServicePhase.busy,
+                ) {
+                    if (ServicePhase.busy) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = LektorColors.TextDim)
+                    } else {
+                        Icon(Icons.Rounded.History, "Przypomnij, co było", tint = LektorColors.TextDim)
+                    }
                 }
                 IconButton(onClick = { controller?.sendCustomCommand(PlaybackService.CMD_SAVE, Bundle.EMPTY) }) {
                     Icon(Icons.Rounded.BookmarkAdd, "Zapisz na stałe", tint = LektorColors.TextDim)

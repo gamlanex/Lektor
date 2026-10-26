@@ -64,6 +64,9 @@ class PlaybackService : MediaLibraryService() {
         /** Short phrases that end a chat conversation. */
         private val CHAT_END = Regex("^\\s*(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
 
+        /** Session extra with the voice phase (IDLE / LISTEN / THINK / SPEAK), read by the phone UI. */
+        const val EXTRA_PHASE = "phase"
+
         /** Silent item on the car's player screen during a voice turn ("Słucham…", "Myślę…"). */
         const val VOICE_STATUS_ID = "voice:status"
 
@@ -371,7 +374,7 @@ class PlaybackService : MediaLibraryService() {
             }
             when (customCommand.customAction) {
                 // During a conversation the mic button continues it (interrupting the answer); otherwise a search.
-                ACTION_TALK -> if (!voiceTurnActive) listenWithStatus(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT)
+                ACTION_TALK -> requestListen(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT, "Mic button")
                 ACTION_MIC_TEST -> playWhenFound(record())
                 ACTION_SAVE -> player.currentMediaItem?.mediaId?.let { Library.moveToMyList(it) }
                 ACTION_SPEED -> nextSpeed()
@@ -558,8 +561,8 @@ class PlaybackService : MediaLibraryService() {
      * returns the status item the car shows meanwhile. A second tap during a turn starts nothing new.
      */
     private fun startVoiceTurn(mode: VoiceMode): MediaItem {
-        if (voiceTurnActive) {
-            Diag.log("Voice tap ignored: a turn is running")
+        if (aiBusy()) {
+            busyPress("Voice tap")
             return statusItem(lastStatusTitle, lastStatusSubtitle, chatPhase)
         }
         playWhenFound(listenTurn(mode))
@@ -580,6 +583,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private var voiceTurnActive = false
+
+    /** This turn listens on after an answer (not started by a press): silence just ends the dialog. */
+    private var followUpTurn = false
     private var lastStatusTitle = ""
     private var lastStatusSubtitle = ""
 
@@ -591,11 +597,54 @@ class PlaybackService : MediaLibraryService() {
 
     private var chatPhase = Phase.IDLE
 
+    /**
+     * The one "AI is busy" state for every voice entry point (Słucham, ⏮, Szukaj głosem, Przypomnij):
+     * LISTEN and THINK block new requests, SPEAK can be interrupted by Słucham / ⏮. Published to the
+     * phone (session extras), the car (buttons) and a heads-up notification.
+     */
     private fun setPhase(phase: Phase) {
         if (chatPhase == phase) return
         chatPhase = phase
         notifyRoom()
+        publishPhase()
     }
+
+    private var phaseWatchdog: kotlinx.coroutines.Job? = null
+
+    private fun publishPhase() {
+        if (!::session.isInitialized) return
+        session.setSessionExtras(Bundle().apply { putString(EXTRA_PHASE, chatPhase.name) })
+        session.setCustomLayout(customLayout())
+        val title = when (chatPhase) {
+            Phase.LISTEN -> "Słucham… mów teraz"
+            Phase.THINK -> "Myślę…"
+            Phase.SPEAK -> "Odpowiadam"
+            Phase.IDLE -> null
+        }
+        VoiceFeedback.showPhase(this, title, lastStatusSubtitle.takeIf { chatPhase == Phase.THINK })
+        // Safety net: an AI that never answers must not leave the buttons blocked.
+        phaseWatchdog?.cancel()
+        val limit = when (chatPhase) {
+            Phase.LISTEN, Phase.THINK -> 45_000L
+            Phase.SPEAK -> 10 * 60_000L
+            Phase.IDLE -> return
+        }
+        phaseWatchdog = scope.launch {
+            delay(limit)
+            Diag.log("Voice phase ${chatPhase.name} timed out")
+            voiceTurnActive = false
+            endConversation()
+        }
+    }
+
+    /** A press while the AI is busy: a short tick, nothing new starts. */
+    private fun busyPress(what: String) {
+        Diag.log("$what ignored: busy (${chatPhase.name})")
+        VoiceFeedback.play(VoiceFeedback.Sound.BUSY)
+    }
+
+    /** Listening or thinking: no new request may start (an answer being read can be interrupted). */
+    private fun aiBusy() = voiceTurnActive || pendingVoice != null || chatPhase == Phase.LISTEN || chatPhase == Phase.THINK
 
     private fun notifyRoom() {
         if (!::session.isInitialized) return
@@ -725,13 +774,16 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** Uses the mode last spoken to in the car (search by default); ignored while already listening. */
-    private fun listenFromButton() {
-        if (pendingVoice != null || voiceTurnActive) {
-            Diag.log("Wheel button ignored: already listening")
+    private fun listenFromButton() = requestListen(voiceMode, "Wheel button")
+
+    /** ⏮ / mic button: listen now, unless already listening or thinking (then only a tick). */
+    private fun requestListen(mode: VoiceMode, what: String) {
+        if (aiBusy()) {
+            busyPress(what)
             return
         }
-        Diag.log("Wheel button: listen ($voiceMode)")
-        listenWithStatus(voiceMode)
+        Diag.log("$what: listen ($mode)")
+        listenWithStatus(mode)
     }
 
     /** A turn started by us (wheel button, listening on after a reply): the status screen goes up too. */
@@ -755,7 +807,7 @@ class PlaybackService : MediaLibraryService() {
             session.setCustomLayout(customLayout())
             val id = mediaItem?.mediaId ?: return
             when {
-                id.startsWith(CHAT_PREFIX) -> setPhase(Phase.SPEAK)
+                id.startsWith(CHAT_PREFIX) || id.startsWith(REPLY_PREFIX) -> setPhase(Phase.SPEAK)
                 // A book started (tapped, or the interrupted one came back): any conversation is over.
                 !isTransient(id) && !voiceTurnActive && (MicService.running || chatPhase != Phase.IDLE) -> endConversation()
             }
@@ -788,7 +840,9 @@ class PlaybackService : MediaLibraryService() {
                 if (followUpAfterReply && wasReply) {
                     followUpAfterReply = false
                     listenWithStatus(voiceMode)
-                } else if (id?.startsWith(CHAT_PREFIX) == true) {
+                    followUpTurn = true
+                } else if (wasReply) {
+                    // The answer has been read out: the buttons work again.
                     endConversation()
                 }
             }
@@ -916,11 +970,10 @@ class PlaybackService : MediaLibraryService() {
                 finish(mutableListOf())
                 return@launch
             }
-            ToneGenerator(AudioManager.STREAM_MUSIC, 80).apply {
-                startTone(ToneGenerator.TONE_PROP_BEEP, 150)
-                delay(300)
-                release()
-            }
+            // Rising "ding" (car speakers too) and a buzz on the phone: listening now.
+            VoiceFeedback.play(VoiceFeedback.Sound.LISTEN)
+            VoiceFeedback.vibrate(this@PlaybackService, twice = false)
+            delay(400)
             voice.start()
         }
         return future
@@ -934,6 +987,9 @@ class PlaybackService : MediaLibraryService() {
             // A chat conversation keeps the mic service for the next question; other modes end here.
             if (voiceMode != VoiceMode.CHAT) MicService.stop(this@PlaybackService)
             Log.i(TAG, "Voice heard: \"$text\"")
+            followUpTurn = false
+            VoiceFeedback.play(VoiceFeedback.Sound.HEARD)
+            VoiceFeedback.vibrate(this@PlaybackService, twice = true)
             roomHeard = text
             roomAnswer = ""
             showStatus(if (voiceMode == VoiceMode.CHAT) "Myślę…" else "Szukam…", "„$text”", Phase.THINK)
@@ -956,7 +1012,18 @@ class PlaybackService : MediaLibraryService() {
             // Nothing (more) said: end the dialog, bring back what was playing; a pending delete is cancelled.
             pendingRemove = null
             followUpAfterReply = false
-            scope.launch { finish(mutableListOf()) }
+            val afterReply = followUpTurn
+            followUpTurn = false
+            scope.launch {
+                // Listening on after an answer and silence: the dialog simply ends (falling tone).
+                // A press and silence: say so, so the driver knows it was heard but nothing came.
+                if (afterReply) {
+                    VoiceFeedback.play(VoiceFeedback.Sound.END)
+                    finish(mutableListOf())
+                } else {
+                    finish(listOfNotNull(replyItem("Nic nie usłyszałem.")).toMutableList())
+                }
+            }
         }
     }
 
@@ -1274,6 +1341,13 @@ class PlaybackService : MediaLibraryService() {
 
     /** Phone mini player / card / car button: recap the current book, or book [id] and then play it. */
     private fun recapFromButton(id: String?) {
+        // One recap at a time: until its answer has been read out, more presses only tick.
+        if (aiBusy() || chatPhase == Phase.SPEAK) {
+            busyPress("Recap")
+            return
+        }
+        lastStatusSubtitle = "Przypominam…"
+        setPhase(Phase.THINK)
         capturePrevious(player.isPlaying)
         val target = id ?: currentBookId() ?: return
         if (id != null) previousId = id
@@ -1346,6 +1420,8 @@ class PlaybackService : MediaLibraryService() {
             // Nothing to play: the status screen stays with its message, without a running timer.
             player.pause()
         }
+        // Nothing came out of the turn: free the buttons at once.
+        if (items.isEmpty()) setPhase(Phase.IDLE)
     }
 
     /** Shown as the subtitle of the voice item of the current mode, so the driver sees what was heard. */
@@ -1532,6 +1608,16 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun customLayout(): ImmutableList<CommandButton> {
         val speed = if (::player.isInitialized) player.playbackParameters.speed else 1.0f
+        // Listening or thinking: one "Czekaj…" button (pressing it only ticks), so nobody presses five times.
+        if (chatPhase == Phase.LISTEN || chatPhase == Phase.THINK) {
+            return ImmutableList.of(
+                CommandButton.Builder()
+                    .setDisplayName("Czekaj…")
+                    .setIconResId(R.drawable.ic_think)
+                    .setSessionCommand(CMD_TALK)
+                    .build(),
+            )
+        }
         if (voiceOnScreen()) {
             return ImmutableList.of(
                 CommandButton.Builder()
