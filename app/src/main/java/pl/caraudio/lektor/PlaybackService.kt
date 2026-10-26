@@ -731,7 +731,8 @@ class PlaybackService : MediaLibraryService() {
         val lampId = if (!CHAT_ROOMS) CHAT_THINK_ID else if (inRoom) activeRoom ?: listenId else listenId
         val lamp2Id = if (CHAT_ROOMS) lampId else CHAT_SPEAK_ID
         return listOf(
-            tile(listenId, "Słucham", Phase.LISTEN, "listen", if (chatPhase == Phase.LISTEN) "mów teraz" else "dotknij i mów"),
+            // Subtitle: the chat model now in use ("gpt-5-mini · podstawowy"); "mów teraz" while listening.
+            tile(listenId, "Słucham", Phase.LISTEN, "listen", if (chatPhase == Phase.LISTEN) "mów teraz" else Settings.chatModelLabel),
         ) + if (!CHAT_ROOMS) {
             // Tiles cannot stay on screen (a tap opens the player), so the Czat tab has just "Słucham";
             // the phases show on the player screen instead.
@@ -1538,6 +1539,20 @@ class PlaybackService : MediaLibraryService() {
      */
     private suspend fun chatRespond(text: String, fromVoice: Boolean): Pair<MutableList<MediaItem>, String> {
         voiceMode = VoiceMode.CHAT
+        // "zmień model na lepszy" / "wróć do taniego modelu": switch the chat's model (same API key).
+        Assistant.modelSwitch(text)?.let { premium ->
+            Settings.chatPremium = premium
+            OpenAiBackend.resetChat()
+            ClaudeBackend.resetChat()
+            val msg = if (premium) "Przełączam na lepszy model: ${Settings.chatModel}." else "Wracam do podstawowego modelu: ${Settings.chatModel}."
+            Log.i(TAG, "Chat model: ${Settings.chatModelLabel}")
+            setVoiceStatus(msg)
+            notifyRoom()
+            ChatLog.add(ChatMessage(System.currentTimeMillis().toString(), text, msg, null))
+            followUpAfterReply = fromVoice
+            return listOfNotNull(replyItem(msg)).toMutableList() to msg
+        }
+
         // "dzięki", "koniec"…: the conversation ends, whatever was playing comes back.
         if (text.trim().split(Regex("\\s+")).size <= 4 && CHAT_END.containsMatchIn(text)) {
             Log.i(TAG, "Chat ended by \"$text\"")

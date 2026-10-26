@@ -71,7 +71,7 @@ object ClaudeBackend : Assistant.Backend {
 
     override fun chat(question: String): String {
         chatHistory += MessageParam.builder().role(MessageParam.Role.USER).content(question).build()
-        return Assistant.forSpeech(sendWithWeb(Assistant.chatPrompt, chatHistory, OutputConfig.Effort.LOW))
+        return Assistant.forSpeech(sendWithWeb(Assistant.chatPrompt, chatHistory, OutputConfig.Effort.LOW, Settings.chatModel))
     }
 
     override fun oneShot(system: String, prompt: String, thorough: Boolean, web: Boolean): String {
@@ -86,10 +86,10 @@ object ClaudeBackend : Assistant.Backend {
      * Request with the server-side web search; [messages] gets the assistant turns appended.
      * A long search can stop with pause_turn: then the turn is sent back as is to let it continue.
      */
-    private fun sendWithWeb(system: String, messages: MutableList<MessageParam>, effort: OutputConfig.Effort): String {
+    private fun sendWithWeb(system: String, messages: MutableList<MessageParam>, effort: OutputConfig.Effort, model: String = MODEL): String {
         val text = StringBuilder()
         repeat(MAX_PAUSE_CONTINUATIONS + 1) {
-            val response = send(request(system, messages, withTools = false, effort = effort, web = true))
+            val response = send(request(system, messages, withTools = false, effort = effort, web = true, model = model))
             messages += response.toParam()
             response.content().mapNotNull { it.text().orElse(null)?.text() }.forEach { text.append(it) }
             if (response.stopReason().orElse(null) != StopReason.PAUSE_TURN) return text.toString().trim()
@@ -161,9 +161,10 @@ object ClaudeBackend : Assistant.Backend {
         // Spoken dialog in a car: keep latency down unless asked to think longer.
         effort: OutputConfig.Effort = OutputConfig.Effort.LOW,
         web: Boolean = false,
+        model: String = MODEL,
     ): MessageCreateParams =
         MessageCreateParams.builder()
-            .model(MODEL)
+            .model(model)
             .maxTokens(16000L)
             .outputConfig(OutputConfig.builder().effort(effort).build())
             .system(system)

@@ -64,7 +64,7 @@ object OpenAiBackend : Assistant.Backend {
 
     override fun chat(question: String): String {
         chatHistory.put(JSONObject().put("role", "user").put("content", question))
-        val answer = Assistant.forSpeech(respondWithWeb(Assistant.chatPrompt, chatHistory, effort = "low"))
+        val answer = Assistant.forSpeech(respondWithWeb(Assistant.chatPrompt, chatHistory, effort = "low", model = Settings.chatModel))
         chatHistory.put(JSONObject().put("role", "assistant").put("content", answer))
         return answer
     }
@@ -80,9 +80,9 @@ object OpenAiBackend : Assistant.Backend {
      * Responses API with OpenAI's hosted web search (Chat Completions has no such tool for gpt-5 models).
      * The model decides itself whether to search; returns the final text.
      */
-    private fun respondWithWeb(instructions: String, conversation: JSONArray, effort: String): String {
+    private fun respondWithWeb(instructions: String, conversation: JSONArray, effort: String, model: String = Settings.openAiModel): String {
         val body = JSONObject()
-            .put("model", Settings.openAiModel)
+            .put("model", model)
             .put("instructions", instructions)
             .put("input", conversation)
             .put(
@@ -119,9 +119,9 @@ object OpenAiBackend : Assistant.Backend {
             val error = runCatching { JSONObject(text).getJSONObject("error") }.getOrNull()
             if (code == 400 && sendReasoningEffort && error?.optString("param").orEmpty().startsWith("reasoning")) {
                 sendReasoningEffort = false
-                return respondWithWeb(instructions, conversation, effort)
+                return respondWithWeb(instructions, conversation, effort, model)
             }
-            throw spokenError(code, error)
+            throw spokenError(code, error, model)
         }
 
         // output: [web_search_call…, reasoning…, message{content:[output_text{text}]}]
@@ -142,7 +142,7 @@ object OpenAiBackend : Assistant.Backend {
                 }
             }
         }
-        Log.i(TAG, "OpenAI ${Settings.openAiModel} web answer in ${System.currentTimeMillis() - start} ms, $searches search(es)")
+        Log.i(TAG, "OpenAI $model web answer in ${System.currentTimeMillis() - start} ms, $searches search(es)")
         return answer.trim()
     }
 
@@ -223,11 +223,11 @@ object OpenAiBackend : Assistant.Backend {
             sendReasoningEffort = false
             return complete(systemPrompt, conversation, withTools, effort)
         }
-        throw spokenError(code, error)
+        throw spokenError(code, error, Settings.openAiModel)
     }
 
     /** HTTP error → what to tell the driver. */
-    private fun spokenError(code: Int, error: JSONObject?): Assistant.SpokenError {
+    private fun spokenError(code: Int, error: JSONObject?, model: String): Assistant.SpokenError {
         val errorCode = error?.optString("code").orEmpty()
         val errorType = error?.optString("type").orEmpty()
         return Assistant.SpokenError(
@@ -239,7 +239,7 @@ object OpenAiBackend : Assistant.Backend {
                     "Brak środków na koncie OpenAI. Doładuj konto na platform.openai.com."
                 code == 429 -> "Za dużo zapytań naraz. Spróbuj za chwilę."
                 code == 404 || errorCode == "model_not_found" ->
-                    "Model ${Settings.openAiModel} jest niedostępny. Zmień nazwę modelu w ustawieniach."
+                    "Model $model jest niedostępny. Zmień nazwę modelu w ustawieniach."
                 else -> "Przepraszam, OpenAI zwróciło błąd. Spróbuj jeszcze raz."
             }
         )

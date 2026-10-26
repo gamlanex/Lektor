@@ -117,6 +117,20 @@ object Assistant {
     """.trimIndent()
 
     /**
+     * "zmień model na lepszy", "przełącz na mocniejszy model" → true; "wróć do taniego / podstawowego
+     * modelu" → false; anything else → null. Only short phrases that mention the model.
+     */
+    fun modelSwitch(text: String): Boolean? {
+        val t = text.lowercase()
+        if (t.split(Regex("\\s+")).size > 8 || !t.contains("model")) return null
+        return when {
+            Regex("lepsz|mocniejsz|najlepsz|mądrzejsz|madrzejsz|droższ|drozsz").containsMatchIn(t) -> true
+            Regex("tani|tańsz|tansz|podstawow|zwykł|zwykl|szybsz|domyśln|domysln").containsMatchIn(t) -> false
+            else -> null
+        }
+    }
+
+    /**
      * Web answers may still carry source links or citation marks; they make no sense read aloud.
      * "([onet.pl](https://…))" and bare URLs go, "[tekst](url)" keeps the text.
      */

@@ -620,6 +620,8 @@ fun LektorScreen(controller: MediaController?) {
                 }
 
                 if (tab == Tab.CHAT) {
+                    ChatModelChip()
+                    Spacer(Modifier.height(8.dp))
                     ChatView(
                         messages = chatMessages,
                         playingId = player?.mediaId,
@@ -681,6 +683,7 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
     var openAiKey by remember { mutableStateOf(Settings.openAiKey) }
     var anthropicKey by remember { mutableStateOf(Settings.anthropicKey) }
     var openAiModel by remember { mutableStateOf(Settings.openAiModel) }
+    var openAiPremiumModel by remember { mutableStateOf(Settings.openAiPremiumModel) }
     val providers = listOf(Settings.Provider.OPENAI to "OpenAI", Settings.Provider.ANTHROPIC to "Claude")
     val themeAtOpen = remember { LektorColors.light }
     var bufferMinutes by remember { mutableStateOf(Settings.bufferMinutes) }
@@ -816,7 +819,15 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
                     OutlinedTextField(
                         value = openAiModel,
                         onValueChange = { openAiModel = it },
-                        label = { Text("Model") },
+                        label = { Text("Model podstawowy") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = openAiPremiumModel,
+                        onValueChange = { openAiPremiumModel = it },
+                        label = { Text("Lepszy model (Czat)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -829,6 +840,7 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
                 Settings.openAiKey = openAiKey
                 Settings.anthropicKey = anthropicKey
                 Settings.openAiModel = openAiModel
+                Settings.openAiPremiumModel = openAiPremiumModel
                 Settings.lightTheme = LektorColors.light
                 Settings.bufferMinutes = bufferMinutes
                 Settings.aheadHours = aheadHours
@@ -1126,6 +1138,41 @@ private fun ArrangeBar(name: String, onDone: () -> Unit) {
             modifier = Modifier.weight(1f),
         )
         TextButton(onClick = onDone) { Text("Gotowe", color = LektorColors.MyList, fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+/**
+ * Top of Czat: the model the chat runs on ("gpt-5-mini · podstawowy"); a tap switches between the
+ * basic and the better model (same API key). By voice: "zmień model na lepszy" / "wróć do taniego".
+ */
+@Composable
+private fun ChatModelChip() {
+    var label by remember { mutableStateOf(Settings.chatModelLabel) }
+    // A voice switch in the service changes it too: check now and then.
+    LaunchedEffect(Unit) {
+        while (true) {
+            label = Settings.chatModelLabel
+            delay(1_000)
+        }
+    }
+    val premium = label.endsWith("lepszy")
+    val color = if (premium) LektorColors.Accent else LektorColors.Chat
+    Surface(
+        onClick = {
+            Settings.chatPremium = !Settings.chatPremium
+            OpenAiBackend.resetChat()
+            ClaudeBackend.resetChat()
+            label = Settings.chatModelLabel
+        },
+        shape = RoundedCornerShape(16.dp),
+        color = color.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, color),
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Model: $label", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(8.dp))
+            Text(if (premium) "⇄ tańszy" else "⇄ lepszy", style = MaterialTheme.typography.labelSmall, color = LektorColors.TextDim)
+        }
     }
 }
 

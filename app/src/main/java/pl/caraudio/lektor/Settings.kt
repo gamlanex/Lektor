@@ -34,6 +34,33 @@ object Settings {
         get() = prefs.getString("openai_model", null)?.ifBlank { null } ?: DEFAULT_OPENAI_MODEL
         set(value) = prefs.edit().putString("openai_model", value.trim()).apply()
 
+    /** The chat's "lepszy" (better, dearer) OpenAI model; the basic one is [openAiModel]. */
+    const val DEFAULT_OPENAI_PREMIUM_MODEL = "gpt-5"
+
+    var openAiPremiumModel: String
+        get() = prefs.getString("openai_premium_model", null)?.ifBlank { null } ?: DEFAULT_OPENAI_PREMIUM_MODEL
+        set(value) = prefs.edit().putString("openai_premium_model", value.trim()).apply()
+
+    /** Claude chat: basic and better model. */
+    const val CLAUDE_BASIC_MODEL = "claude-sonnet-5-5"
+    const val CLAUDE_PREMIUM_MODEL = "claude-opus-5-5"
+
+    /** Chat on the better model ("zmień model na lepszy"), until "wróć do taniego". Same API key. */
+    var chatPremium: Boolean
+        get() = prefs.getBoolean("chat_premium", false)
+        set(value) = prefs.edit().putBoolean("chat_premium", value).apply()
+
+    /** Model the chat uses now, for the current provider. */
+    val chatModel: String
+        get() = when (provider) {
+            Provider.OPENAI -> if (chatPremium) openAiPremiumModel else openAiModel
+            Provider.ANTHROPIC -> if (chatPremium) CLAUDE_PREMIUM_MODEL else CLAUDE_BASIC_MODEL
+        }
+
+    /** "gpt-5-mini · podstawowy" for the Czat screens. */
+    val chatModelLabel: String
+        get() = "$chatModel · ${if (chatPremium) "lepszy" else "podstawowy"}"
+
     /** How far ahead the player downloads while streaming (tunnels, gaps in coverage). */
     val BUFFER_CHOICES = listOf(1, 5, 10, 20, 30)
 
