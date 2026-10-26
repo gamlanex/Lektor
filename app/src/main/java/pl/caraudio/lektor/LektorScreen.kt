@@ -378,7 +378,9 @@ fun LektorScreen(controller: MediaController?) {
     LaunchedEffect(controller) {
         while (true) {
             player = controller?.toUi()
-            ServicePhase.name = controller?.sessionExtras?.getString(PlaybackService.EXTRA_PHASE) ?: "IDLE"
+            val extras = controller?.sessionExtras
+            ServicePhase.name = extras?.getString(PlaybackService.EXTRA_PHASE) ?: "IDLE"
+            ServicePhase.recapId = extras?.getString(PlaybackService.EXTRA_RECAP_ID)
             delay(300)
         }
     }
@@ -1310,26 +1312,39 @@ private fun canRecap(entry: Entry) = Positions.progress(entry) != null && !Posit
  */
 private object ServicePhase {
     var name by mutableStateOf("IDLE")
+
+    /** Book whose recap is running, if any. */
+    var recapId by mutableStateOf<String?>(null)
     val busy get() = name != "IDLE"
 }
 
+/**
+ * "Przypomnij" on a card. Only the pressed one changes: it shows the phase in place of its label
+ * ("Czekam na odpowiedź…", "Mówię…") and comes back when the answer has been read out.
+ * The other cards stay as they are (a press meanwhile is ignored by the service).
+ */
 @Composable
-private fun RecapButton(onRecap: () -> Unit) {
-    val busy = ServicePhase.busy
-    val color = if (busy) LektorColors.TextDim.copy(alpha = 0.5f) else LektorColors.MyList
+private fun RecapButton(entryId: String, onRecap: () -> Unit) {
+    val mine = ServicePhase.busy && ServicePhase.recapId == entryId
+    val label = when {
+        !mine -> "Przypomnij"
+        ServicePhase.name == "SPEAK" -> "Mówię…"
+        else -> "Czekam na odpowiedź…"
+    }
+    val color = if (mine) LektorColors.Accent else LektorColors.MyList
     Surface(
         onClick = onRecap,
-        enabled = !busy,
+        enabled = !mine,
         shape = RoundedCornerShape(10.dp),
-        color = Color.Transparent,
+        color = if (mine) LektorColors.Accent.copy(alpha = 0.12f) else Color.Transparent,
         border = BorderStroke(1.dp, color),
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (busy) {
+            if (mine) {
                 CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = color)
                 Spacer(Modifier.width(6.dp))
             }
-            Text("Przypomnij", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1421,7 +1436,7 @@ private fun EntryCard(
                 Positions.changes.collectAsStateWithLifecycle().value
                 if (canRecap(entry)) {
                     Spacer(Modifier.height(8.dp))
-                    RecapButton(onRecap)
+                    RecapButton(entry.id, onRecap)
                 }
             }
         }
@@ -1627,15 +1642,9 @@ private fun MiniPlayer(ui: PlayerUi, controller: MediaController?, onHide: () ->
                 IconButton(onClick = { controller?.seekForward() }, modifier = Modifier.size(56.dp)) {
                     Icon(Icons.Rounded.Forward30, "Do przodu 30 s", modifier = Modifier.size(32.dp))
                 }
-                IconButton(
-                    onClick = { controller?.sendCustomCommand(PlaybackService.CMD_RECAP, Bundle.EMPTY) },
-                    enabled = !ServicePhase.busy,
-                ) {
-                    if (ServicePhase.busy) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = LektorColors.TextDim)
-                    } else {
-                        Icon(Icons.Rounded.History, "Przypomnij, co było", tint = LektorColors.TextDim)
-                    }
+                // The card's button shows the recap's progress; this one stays as it is (a press meanwhile only ticks).
+                IconButton(onClick = { controller?.sendCustomCommand(PlaybackService.CMD_RECAP, Bundle.EMPTY) }) {
+                    Icon(Icons.Rounded.History, "Przypomnij, co było", tint = LektorColors.TextDim)
                 }
                 IconButton(onClick = { controller?.sendCustomCommand(PlaybackService.CMD_SAVE, Bundle.EMPTY) }) {
                     Icon(Icons.Rounded.BookmarkAdd, "Zapisz na stałe", tint = LektorColors.TextDim)

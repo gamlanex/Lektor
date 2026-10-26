@@ -66,6 +66,7 @@ class PlaybackService : MediaLibraryService() {
 
         /** Session extra with the voice phase (IDLE / LISTEN / THINK / SPEAK), read by the phone UI. */
         const val EXTRA_PHASE = "phase"
+        const val EXTRA_RECAP_ID = "recap_id"
 
         /** Silent item on the car's player screen during a voice turn ("Słucham…", "Myślę…"). */
         const val VOICE_STATUS_ID = "voice:status"
@@ -584,6 +585,9 @@ class PlaybackService : MediaLibraryService() {
 
     private var voiceTurnActive = false
 
+    /** Book whose recap is running (null otherwise). */
+    private var recapTarget: String? = null
+
     /** This turn listens on after an answer (not started by a press): silence just ends the dialog. */
     private var followUpTurn = false
     private var lastStatusTitle = ""
@@ -613,15 +617,13 @@ class PlaybackService : MediaLibraryService() {
 
     private fun publishPhase() {
         if (!::session.isInitialized) return
-        session.setSessionExtras(Bundle().apply { putString(EXTRA_PHASE, chatPhase.name) })
+        if (chatPhase == Phase.IDLE) recapTarget = null
+        session.setSessionExtras(Bundle().apply {
+            putString(EXTRA_PHASE, chatPhase.name)
+            // Which book's "Przypomnij" was pressed: only that button shows the phase on the phone.
+            recapTarget?.let { putString(EXTRA_RECAP_ID, it) }
+        })
         session.setCustomLayout(customLayout())
-        val title = when (chatPhase) {
-            Phase.LISTEN -> "Słucham… mów teraz"
-            Phase.THINK -> "Myślę…"
-            Phase.SPEAK -> "Odpowiadam"
-            Phase.IDLE -> null
-        }
-        VoiceFeedback.showPhase(this, title, lastStatusSubtitle.takeIf { chatPhase == Phase.THINK })
         // Safety net: an AI that never answers must not leave the buttons blocked.
         phaseWatchdog?.cancel()
         val limit = when (chatPhase) {
@@ -1346,10 +1348,11 @@ class PlaybackService : MediaLibraryService() {
             busyPress("Recap")
             return
         }
+        val target = id ?: currentBookId() ?: return
         lastStatusSubtitle = "Przypominam…"
+        recapTarget = target
         setPhase(Phase.THINK)
         capturePrevious(player.isPlaying)
-        val target = id ?: currentBookId() ?: return
         if (id != null) previousId = id
         player.pause()
         voiceMode = VoiceMode.ASSISTANT

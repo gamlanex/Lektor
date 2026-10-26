@@ -280,8 +280,9 @@ object Assistant {
         Rules:
         - Work out the book title and author from the recording title (ignore words like "audiobook",
           "cały", "czyta", channel names).
-        - If you are not sure of the book's plot or characters, search the internet (publisher's
-          description, reviews, plot summaries) before answering. If you know it even roughly, help:
+        - If you are not sure of the book's plot or characters, search the internet once (one query:
+          title, author and "streszczenie" or "opis") before answering. Never search more than once:
+          the driver is waiting. If you know it even roughly, help:
           summarize, and mark the parts you are less sure of with "o ile pamiętam". A partial, honest
           reminder is much better than none.
         - Refuse only if even after searching you have no idea what this book is, or it is a podcast,
@@ -314,7 +315,8 @@ object Assistant {
             if (question.isNullOrBlank()) append("Prośba: przypomnij, co było do tej pory.")
             else append("Pytanie słuchacza: $question")
         }
-        val answer = backend().oneShot(RECAP_PROMPT, prompt, thorough = true, web = true).trim()
+        // Fast setting: the web search makes up for less thinking (with "thorough" it took over 30 s).
+        val answer = backend().oneShot(RECAP_PROMPT, prompt, thorough = false, web = true).trim()
         Log.i(TAG, "Recap of \"${entry.title}\" at ${percent ?: "?"}% took ${System.currentTimeMillis() - start} ms")
         return answer.ifBlank { "Nie potrafię teraz tego przypomnieć." }
     }
