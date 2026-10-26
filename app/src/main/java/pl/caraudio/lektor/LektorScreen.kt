@@ -1167,8 +1167,14 @@ private fun ChatModelChip() {
         shape = RoundedCornerShape(16.dp),
         color = color.copy(alpha = 0.12f),
         border = BorderStroke(1.dp, color),
+        // Full width, text centered.
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text("Model: $label", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(8.dp))
             Text(if (premium) "⇄ tańszy" else "⇄ lepszy", style = MaterialTheme.typography.labelSmall, color = LektorColors.TextDim)
