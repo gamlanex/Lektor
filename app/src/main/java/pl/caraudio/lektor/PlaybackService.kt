@@ -688,7 +688,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun modeLabel(mode: VoiceMode) = when (mode) {
-        VoiceMode.CHAT -> "Czat z AI"
+        // The car shows the ⇄ model button as an icon only, so the model's name goes under the status.
+        VoiceMode.CHAT -> "Czat z AI · ${Settings.chatModel}"
         VoiceMode.MY_LIST -> "Moja lista"
         VoiceMode.ASSISTANT -> "Szukaj"
     }
@@ -1990,12 +1991,17 @@ class PlaybackService : MediaLibraryService() {
             busyPress("Model button")
             return
         }
+        val oldLabel = modeLabel(VoiceMode.CHAT)
         Settings.chatPremium = !Settings.chatPremium
         OpenAiBackend.resetChat()
         ClaudeBackend.resetChat()
         Diag.log("Chat model (car button): ${Settings.chatModelLabel}")
         session.setCustomLayout(customLayout())
         notifyRoom()
+        // The status screen ("Słucham… mów teraz" / "Czat z AI · gpt-5-mini") shows the new model at once.
+        if (player.currentMediaItem?.mediaId == VOICE_STATUS_ID && lastStatusSubtitle == oldLabel) {
+            showStatus(lastStatusTitle, modeLabel(VoiceMode.CHAT), chatPhase)
+        }
     }
 
     /** Car buttons ±5 / ±15 min: jump within the book playing now (ignored for AI answers). */

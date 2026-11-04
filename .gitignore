@@ -8,3 +8,7 @@ captures/
 
 # Phone data backups (contain settings with the API key)
 backup/
+
+tools/dhu_cmd.txt
+tools/dhu_out.txt
+tools/*.png
