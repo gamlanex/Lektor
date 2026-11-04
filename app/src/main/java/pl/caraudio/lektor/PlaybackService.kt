@@ -605,6 +605,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Book whose recap is running (null otherwise). */
     private var recapTarget: String? = null
+    private var recapJob: kotlinx.coroutines.Job? = null
 
     /** This turn listens on after an answer (not started by a press): silence just ends the dialog. */
     private var followUpTurn = false
@@ -799,6 +800,9 @@ class PlaybackService : MediaLibraryService() {
      * interrupted) plays on from its saved place; with no book, playback just stops.
      */
     private fun stopAnswer() {
+        // ⏸ while a recap is still being prepared: drop it, its answer must not play later.
+        recapJob?.cancel()
+        recapJob = null
         endConversation()
         voiceTurnActive = false
         val next = (player.currentMediaItemIndex + 1 until player.mediaItemCount)
@@ -1476,14 +1480,20 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         val target = id ?: currentBookId() ?: return
-        lastStatusSubtitle = "Przypominam…"
         recapTarget = target
-        setPhase(Phase.THINK)
+        // Feedback at once: a short tone and buzz, and the player screen (phone and car) turns into the
+        // orange hourglass "Przypominam…" until the answer is read out; then the book comes back.
+        VoiceFeedback.play(VoiceFeedback.Sound.HEARD)
+        VoiceFeedback.vibrate(this, twice = false)
+        savePosition()
         capturePrevious(player.isPlaying)
-        if (id != null) previousId = id
-        player.pause()
+        previousId = target
         voiceMode = VoiceMode.ASSISTANT
-        scope.launch { finish(recapItems(target, null).first) }
+        val title = Library.find(target)?.title?.take(60).orEmpty()
+        player.setMediaItems(listOf(statusItem("Przypominam…", title, Phase.THINK)))
+        player.prepare()
+        player.pause()
+        recapJob = scope.launch { finish(recapItems(target, null).first) }
     }
 
     private fun isTransient(id: String) =
