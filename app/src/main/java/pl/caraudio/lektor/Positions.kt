@@ -37,6 +37,16 @@ object Positions {
 
     fun isFinished(mediaId: String): Boolean = ready && prefs.getBoolean("done:$mediaId", false)
 
+    /** The most recently played item that has a saved position and isn't finished, or null. */
+    fun lastUnfinished(): String? {
+        if (!ready) return null
+        return prefs.all.keys
+            .filter { it.startsWith("t:") }
+            .map { it.removePrefix("t:") }
+            .filter { get(it) > 0 && !isFinished(it) }
+            .maxByOrNull { lastPlayed(it) }
+    }
+
     fun save(mediaId: String, positionMs: Long, durationMs: Long) {
         if (!ready) return
         // A length much shorter than the one known before comes from a partial stream (offline cache,

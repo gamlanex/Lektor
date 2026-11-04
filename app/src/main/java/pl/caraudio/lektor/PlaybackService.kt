@@ -480,6 +480,35 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
             Futures.immediateFuture(LibraryResult.ofItemList(numberedResults(), params))
 
+        /**
+         * "Play" with nothing loaded (car started, phone rebooted, app killed): continue the book
+         * listened to most recently, from where it was left.
+         */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            val id = Positions.lastUnfinished()
+            if (id == null) {
+                Diag.log("Resumption by ${controller.packageName}: nothing to continue")
+                future.setException(UnsupportedOperationException("Nothing to resume"))
+                return future
+            }
+            scope.launch {
+                val item = runCatching { resolveOne(MediaItem.Builder().setMediaId(id).build()) }.getOrNull()
+                if (item == null) {
+                    Diag.log("Resumption of $id failed: not resolved")
+                    future.setException(IllegalStateException("Cannot resolve $id"))
+                } else {
+                    val position = Positions.get(id)
+                    Diag.log("Resumption: play $id from ${position / 1000}s by ${controller.packageName}")
+                    future.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, position))
+                }
+            }
+            return future
+        }
+
         /** Controllers (Android Auto too) send only media ids or a voice query; resolve them to playable items. */
         override fun onAddMediaItems(
             mediaSession: MediaSession,
@@ -1754,7 +1783,13 @@ class PlaybackService : MediaLibraryService() {
         future.addListener({
             val items = future.get()
             if (items.isNotEmpty()) {
-                player.setMediaItems(items)
+                // A book handed over first (no spoken reply before it: "przewiń 5 minut", "wznów", a book
+                // the AI picked) must start where it was left, not at 0:00. A book queued after a reply
+                // gets its position in onMediaItemTransition.
+                val first = items.first().mediaId
+                val start = if (isTransient(first)) 0L else Positions.get(first)
+                if (!isTransient(first)) Diag.log("Voice: play $first from ${start / 1000}s")
+                player.setMediaItems(items, 0, start)
                 player.prepare()
                 player.play()
             }
