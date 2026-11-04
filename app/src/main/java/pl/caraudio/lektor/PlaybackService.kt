@@ -74,6 +74,10 @@ class PlaybackService : MediaLibraryService() {
         const val EXTRA_POSITION = "position"
         val CMD_PLAY_BOOKMARK = SessionCommand(ACTION_PLAY_BOOKMARK, Bundle.EMPTY)
 
+        /** Car chat player button: switch the chat model (basic / better); only its label changes. */
+        const val ACTION_CHAT_MODEL = "pl.caraudio.lektor.CHAT_MODEL"
+        val CMD_CHAT_MODEL = SessionCommand(ACTION_CHAT_MODEL, Bundle.EMPTY)
+
         /** Short phrases that end a chat conversation. */
         private val CHAT_END = Regex("^\\s*(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
 
@@ -338,6 +342,7 @@ class PlaybackService : MediaLibraryService() {
                 .add(CMD_DOWNLOAD)
                 .add(CMD_BOOKMARK)
                 .add(CMD_PLAY_BOOKMARK)
+                .add(CMD_CHAT_MODEL)
                 .apply { JUMP_COMMANDS.values.forEach { add(it) } }
                 .build()
             Diag.log("Controller connected: ${controller.packageName}")
@@ -414,6 +419,7 @@ class PlaybackService : MediaLibraryService() {
             }
             when (customCommand.customAction) {
                 ACTION_PLAY_BOOKMARK -> args.getString(EXTRA_ID)?.let { id -> playFrom(id, args.getLong(EXTRA_POSITION)) }
+                ACTION_CHAT_MODEL -> switchChatModel()
                 // During a conversation the mic button continues it (interrupting the answer); otherwise a search.
                 ACTION_TALK -> requestListen(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT, "Mic button")
                 ACTION_MIC_TEST -> playWhenFound(record())
@@ -1977,6 +1983,16 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Car chat button "Model: …": basic ⇄ better, silently; the button and the Słucham tile show the new one. */
+    private fun switchChatModel() {
+        Settings.chatPremium = !Settings.chatPremium
+        OpenAiBackend.resetChat()
+        ClaudeBackend.resetChat()
+        Diag.log("Chat model (car button): ${Settings.chatModelLabel}")
+        session.setCustomLayout(customLayout())
+        notifyRoom()
+    }
+
     /** Car buttons ±5 / ±15 min: jump within the book playing now (ignored for AI answers). */
     private fun jumpMinutes(minutes: Int) {
         val id = player.currentMediaItem?.mediaId ?: return
@@ -2015,11 +2031,19 @@ class PlaybackService : MediaLibraryService() {
             )
         }
         if (voiceOnScreen()) {
+            val mic = CommandButton.Builder()
+                .setDisplayName("Słucham")
+                .setIconResId(R.drawable.ic_mic)
+                .setSessionCommand(CMD_TALK)
+                .build()
+            if (voiceMode != VoiceMode.CHAT) return ImmutableList.of(mic)
+            // In the chat also the model in use; a press switches it, nothing else happens.
             return ImmutableList.of(
+                mic,
                 CommandButton.Builder()
-                    .setDisplayName("Słucham")
-                    .setIconResId(R.drawable.ic_mic)
-                    .setSessionCommand(CMD_TALK)
+                    .setDisplayName("Model: ${Settings.chatModel}")
+                    .setIconResId(R.drawable.ic_model)
+                    .setSessionCommand(CMD_CHAT_MODEL)
                     .build(),
             )
         }
