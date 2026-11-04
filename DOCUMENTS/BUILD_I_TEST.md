@@ -234,8 +234,11 @@ Android Auto rysuje ekran sam (szablony Google). Co ustawiamy:
 3. Telefon kablem do PC, potem:
    ```powershell
    & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" forward tcp:5277 tcp:5277
-   & "$env:LOCALAPPDATA\Android\Sdk\extras\google\auto\desktop-head-unit.exe"
+   $exe = "$env:LOCALAPPDATA\Android\Sdk\extras\google\auto\desktop-head-unit.exe"
+   Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe)
    ```
+   `Start-Process` daje DHU własne okno konsoli; uruchomiony wprost w terminalu (albo przez
+   `cmd /c start` bez katalogu roboczego) mignie i się zamknie.
 4. W oknie DHU widać ekran auta; Lektor jest w aplikacjach multimediów.
 5. Konsola DHU (okno z `>`): `keycode media_previous` = ⏮ z kierownicy, `help` = lista komend.
    Uwaga: DHU startuje tylko z własną konsolą (bez niej od razu się zamyka).
@@ -260,6 +263,15 @@ Przycisk „wstecz/powrót” (strzałka ↩) obsługuje sam Android Auto – ap
   Koniec: cisza po odpowiedzi, „dzięki/koniec/wystarczy…”, albo włączenie książki. „Słucham” w trakcie
   odpowiedzi = przerwij i słuchaj. „Myślę”/„Odpowiadam” muszą być klikalne (Android Auto ukrywa
   nieklikalne kafle) – w trakcie rozmowy nic nie zmieniają, poza nią działają jak „Słucham”.
+
+- **Model czatu w aucie:** przycisk ⇄ na ekranie odtwarzacza w czacie, tylko przy „Słucham… mów teraz”
+  i przy czekaniu na kolejne pytanie (przy „Myślę”/„Odpowiadam” schowany – pytanie poszło już do starego
+  modelu). Jedno naciśnięcie przełącza podstawowy ⇄ lepszy, nic się nie odtwarza. Android Auto pokazuje
+  przycisk tylko jako ikonę, więc nazwa modelu jest w podpisie: „Czat z AI · gpt-5-mini”. Zmiana modelu
+  zaczyna rozmowę od nowa (jak zmiana głosem „zmień model na lepszy”).
+
+- Zrzuty ekranu auta z PC: `tools/dhu_driver.ps1` (w tle) uruchamia DHU z konsolą sterowaną plikiem
+  `tools/dhu_cmd.txt` (`tap x y`, `keycode media_previous`, `screenshot <plik.png>`); wyjście w `tools/dhu_out.txt`.
 
 - Lokalizacja (`Where.kt`, zwykły LocationManager, bez usług Google): zgoda przy starcie aplikacji
   (można wybrać „przybliżona”). W aucie aplikacja nie ma własnego ekranu, więc miejsce czyta się, gdy
