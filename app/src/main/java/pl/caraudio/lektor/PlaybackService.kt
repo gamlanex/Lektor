@@ -65,6 +65,11 @@ class PlaybackService : MediaLibraryService() {
         private val CHAT_END = Regex("^\\s*(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
 
         /** Session extra with the voice phase (IDLE / LISTEN / THINK / SPEAK), read by the phone UI. */
+        /** Car player buttons: jump back / forward by 5 or 15 minutes (one action each, Android Auto keys them by action). */
+        val JUMP_COMMANDS = listOf(-5, 5, -15, 15).associateWith { minutes ->
+            SessionCommand("pl.caraudio.lektor.JUMP_${if (minutes < 0) "BACK" else "FWD"}_${kotlin.math.abs(minutes)}", Bundle.EMPTY)
+        }
+
         const val EXTRA_PHASE = "phase"
         const val EXTRA_RECAP_ID = "recap_id"
 
@@ -311,6 +316,7 @@ class PlaybackService : MediaLibraryService() {
                 .add(CMD_SPEED)
                 .add(CMD_RECAP)
                 .add(CMD_DOWNLOAD)
+                .apply { JUMP_COMMANDS.values.forEach { add(it) } }
                 .build()
             Diag.log("Controller connected: ${controller.packageName}")
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -380,6 +386,10 @@ class PlaybackService : MediaLibraryService() {
                 ACTION_SAVE -> player.currentMediaItem?.mediaId?.let { Library.moveToMyList(it) }
                 ACTION_SPEED -> nextSpeed()
                 ACTION_RECAP -> recapFromButton(args.getString(EXTRA_ID))
+                in JUMP_COMMANDS.values.map { it.customAction } -> {
+                    val minutes = JUMP_COMMANDS.entries.first { it.value.customAction == customCommand.customAction }.key
+                    jumpMinutes(minutes)
+                }
                 ACTION_DOWNLOAD -> args.getString(EXTRA_ID)?.let { id ->
                     if (args.getBoolean(EXTRA_REMOVE)) {
                         Offline.forget(id)
@@ -1366,11 +1376,18 @@ class PlaybackService : MediaLibraryService() {
                 if (previousId == null) previousId = currentNonTransientId()
                 setVoiceStatus("Wznawiam")
             }
-            VoiceCommands.Forward, VoiceCommands.Back -> {
-                val delta = if (command == VoiceCommands.Forward) 30_000L else -15_000L
+            VoiceCommands.Forward, VoiceCommands.Back, is VoiceCommands.Skip -> {
+                val delta = when (command) {
+                    is VoiceCommands.Skip -> command.deltaMs
+                    VoiceCommands.Forward -> 30_000L
+                    else -> -15_000L
+                }
                 val id = previousId ?: currentNonTransientId()
                 if (id != null) {
-                    Positions.save(id, (Positions.get(id) + delta).coerceAtLeast(10_000L), 0)
+                    val length = maxOf(Positions.duration(id), Library.find(id)?.durationMinutes()?.let { it * 60_000L } ?: 0L)
+                    val target = (Positions.get(id) + delta).coerceAtLeast(10_000L)
+                        .let { if (length > 0) it.coerceAtMost(length - 61_000L) else it }
+                    Positions.save(id, target, 0)
                     previousId = id
                 }
             }
@@ -1744,6 +1761,15 @@ class PlaybackService : MediaLibraryService() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    /** Car buttons ±5 / ±15 min: jump within the book playing now (ignored for AI answers). */
+    private fun jumpMinutes(minutes: Int) {
+        val id = player.currentMediaItem?.mediaId ?: return
+        if (isTransient(id)) return
+        val end = if (player.duration == C.TIME_UNSET) Long.MAX_VALUE else (player.duration - 5_000L).coerceAtLeast(0)
+        player.seekTo((player.currentPosition + minutes * 60_000L).coerceIn(0, end))
+        Diag.log("Jump ${if (minutes > 0) "+" else ""}$minutes min in $id")
+    }
+
     private fun nextSpeed() {
         val current = player.playbackParameters.speed
         val index = SPEEDS.indices.minBy { abs(SPEEDS[it] - current) }
@@ -1781,17 +1807,27 @@ class PlaybackService : MediaLibraryService() {
                     .build(),
             )
         }
+        fun jump(minutes: Int, icon: Int) = CommandButton.Builder()
+            .setDisplayName((if (minutes < 0) "Cofnij " else "Do przodu ") + "${kotlin.math.abs(minutes)} min")
+            .setIconResId(icon)
+            .setSessionCommand(JUMP_COMMANDS.getValue(minutes))
+            .build()
+        // Order = what the car shows first (the rest goes under "⋯"): mic, ±5 min, Przypomnij, ±15 min, …
         return ImmutableList.of(
             CommandButton.Builder()
                 .setDisplayName(getString(R.string.action_talk))
                 .setIconResId(R.drawable.ic_mic)
                 .setSessionCommand(CMD_TALK)
                 .build(),
+            jump(-5, R.drawable.ic_back5),
+            jump(5, R.drawable.ic_fwd5),
             CommandButton.Builder()
                 .setDisplayName("Przypomnij")
                 .setIconResId(R.drawable.ic_history)
                 .setSessionCommand(CMD_RECAP)
                 .build(),
+            jump(-15, R.drawable.ic_back15),
+            jump(15, R.drawable.ic_fwd15),
             CommandButton.Builder()
                 .setDisplayName(getString(R.string.action_save))
                 .setIconResId(R.drawable.ic_save)

@@ -1667,6 +1667,17 @@ private fun MiniPlayer(ui: PlayerUi, controller: MediaController?, onHide: () ->
                 Spacer(Modifier.weight(1f))
                 Text(formatTime(ui.durationMs), style = MaterialTheme.typography.labelSmall, color = LektorColors.TextDim)
             }
+            // Bigger jumps for audiobooks: −15 / −5 / +5 / +15 minutes.
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                listOf(-15, -5, 5, 15).forEach { minutes ->
+                    JumpButton(minutes) { controller?.jumpMinutes(minutes) }
+                }
+            }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1705,6 +1716,30 @@ private fun MiniPlayer(ui: PlayerUi, controller: MediaController?, onHide: () ->
             }
         }
     }
+}
+
+/** "−5 min" / "+15 min" pill. */
+@Composable
+private fun JumpButton(minutes: Int, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = LektorColors.SurfaceHigh,
+    ) {
+        Text(
+            (if (minutes < 0) "−" else "+") + "${kotlin.math.abs(minutes)} min",
+            style = MaterialTheme.typography.labelLarge,
+            color = LektorColors.Text,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    }
+}
+
+/** Jumps by whole minutes, kept inside the recording. */
+private fun MediaController.jumpMinutes(minutes: Int) {
+    val target = currentPosition + minutes * 60_000L
+    val end = if (duration == C.TIME_UNSET) Long.MAX_VALUE else (duration - 5_000L).coerceAtLeast(0)
+    seekTo(target.coerceIn(0, end))
 }
 
 private fun MediaController.toUi(): PlayerUi? {

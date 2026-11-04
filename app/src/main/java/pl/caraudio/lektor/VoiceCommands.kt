@@ -10,6 +10,8 @@ object VoiceCommands {
     data object Resume : Command
     data object Forward : Command
     data object Back : Command
+    /** "przewiń 5 minut", "cofnij kwadrans": jump by [deltaMs] (negative = back). */
+    data class Skip(val deltaMs: Long) : Command
     data object Faster : Command
     data object Slower : Command
     data class Play(val number: Int, val fromMyList: Boolean) : Command
@@ -66,6 +68,12 @@ object VoiceCommands {
             words.any { w -> POSITION_WORDS.any { w.startsWith(it) } } ||
             text.contains("z listy") || text.contains("mojej listy")
 
+        val back = text.contains("cofnij") || text.contains("do tyłu") || text.contains("wstecz")
+        val forward = text.contains("do przodu") || text.contains("przewiń") || text.contains("naprzód")
+        skipMinutes(text, words)?.let { minutes ->
+            if (back || forward) return Skip((if (back) -1 else 1) * minutes * 60_000L)
+        }
+
         return when {
             words.size <= 4 && (text.contains("wszystk") || text.contains("filtr")) &&
                 (text.contains("pokaż") || text.contains("wyczyść") || text.contains("usuń") || text.contains("bez") ||
@@ -82,6 +90,20 @@ object VoiceCommands {
             words.size <= 3 && text.contains("wolniej") -> Slower
             else -> null
         }
+    }
+
+    /** Minutes in "5 minut", "piętnaście minut", "kwadrans", "pół godziny", "minutę"; null without them. */
+    private fun skipMinutes(text: String, words: List<String>): Int? {
+        if (text.contains("kwadrans")) return 15
+        if (text.contains("pół godziny")) return 30
+        if (!text.contains("minut")) return null
+        words.firstNotNullOfOrNull { it.toIntOrNull() }?.let { return it.takeIf { n -> n in 1..180 } }
+        val tens = listOf(
+            "trzydzieści" to 30, "dwadzieścia" to 20, "piętnaście" to 15, "dziesięć" to 10,
+            "pięć" to 5, "trzy" to 3, "dwie" to 2, "dwa" to 2,
+        )
+        tens.firstOrNull { (word, _) -> words.any { it == word } }?.let { return it.second }
+        return if (text.contains("minutę") || text.contains("minuta")) 1 else null
     }
 
     private fun number(words: List<String>): Int? {
