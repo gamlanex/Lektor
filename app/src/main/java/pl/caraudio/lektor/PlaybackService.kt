@@ -511,6 +511,9 @@ class PlaybackService : MediaLibraryService() {
                     } else {
                         startPositionMs
                     }
+                    list.getOrNull(index)?.let {
+                        Diag.log("Play ${it.mediaId} from ${position / 1000}s (asked ${if (startPositionMs == C.TIME_UNSET) "-" else "${startPositionMs / 1000}s"}) by ${controller.packageName}")
+                    }
                     MediaSession.MediaItemsWithStartPosition(list, index, position)
                 },
                 MoreExecutors.directExecutor(),
@@ -871,17 +874,46 @@ class PlaybackService : MediaLibraryService() {
             reason: Int,
         ) {
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                oldPosition.mediaItem?.mediaId?.takeUnless { isTransient(it) }?.let { Positions.markFinished(it) }
+                val id = oldPosition.mediaItem?.mediaId?.takeUnless { isTransient(it) } ?: return
+                if (reallyAtEnd(id, oldPosition.positionMs, Positions.duration(id))) {
+                    Diag.log("Finished $id at ${oldPosition.positionMs / 1000}s")
+                    Positions.markFinished(id)
+                } else {
+                    Diag.log("Moved on from $id at ${oldPosition.positionMs / 1000}s before its end: position kept")
+                    Positions.save(id, oldPosition.positionMs, 0)
+                }
             }
+            // The listener moved the position (seek bar, ±buttons): save the new place right away,
+            // so a jump back is not taken for a glitch by the guard in savePosition().
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                lastSeekAt = System.currentTimeMillis()
+                savePosition()
+            }
+        }
+
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            val id = player.currentMediaItem?.mediaId ?: return
+            Diag.log("Playback error on $id at ${player.currentPosition / 1000}s: ${error.errorCodeName}")
+            if (!isTransient(id)) resumeAfterBreak(id, player.currentPosition)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
                 val id = player.currentMediaItem?.mediaId
                 if (id != null && !isTransient(id)) {
-                    Positions.markFinished(id)
-                    // A book in parts ("cz. 3 z 8"): find and play the next part.
-                    Library.find(id)?.let { playNextPart(it) }
+                    val position = player.currentPosition
+                    val duration = if (player.duration == C.TIME_UNSET) 0L else player.duration
+                    if (reallyAtEnd(id, position, duration)) {
+                        Diag.log("Finished $id at ${position / 1000}s of ${duration / 1000}s")
+                        Positions.markFinished(id)
+                        // A book in parts ("cz. 3 z 8"): find and play the next part.
+                        Library.find(id)?.let { playNextPart(it) }
+                    } else {
+                        // The stream broke off (coverage, expired address, gap in the download): not the
+                        // end of the book. Keep the place and carry on from it.
+                        Diag.log("Stream of $id ended early at ${position / 1000}s of ${duration / 1000}s: resuming")
+                        resumeAfterBreak(id, position)
+                    }
                 }
                 // The AI asked something / presented results / answered in chat: listen for the next words.
                 val wasReply = id?.startsWith(REPLY_PREFIX) == true || id?.startsWith(CHAT_PREFIX) == true
@@ -901,11 +933,60 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Last seek made by the listener (or by us to a saved place), see savePosition(). */
+    private var lastSeekAt = 0L
+
     private fun savePosition() {
         val item = player.currentMediaItem ?: return
-        if (isTransient(item.mediaId)) return
+        val id = item.mediaId
+        if (isTransient(id)) return
+        val position = player.currentPosition
         val duration = if (player.duration == C.TIME_UNSET) 0L else player.duration
-        Positions.save(item.mediaId, player.currentPosition, duration)
+        // Guard: a book that was far in must not jump back near the start by itself (a moment at 0
+        // while loading, a fresh start after a screen change). Only a real seek may move it back.
+        val saved = Positions.get(id)
+        val recentSeek = System.currentTimeMillis() - lastSeekAt < 3_000
+        if (!recentSeek && saved > 5 * 60_000L && position < saved - 5 * 60_000L) {
+            Diag.log("Position save of $id skipped: ${position / 1000}s would replace ${saved / 1000}s")
+            return
+        }
+        Positions.save(id, position, duration)
+    }
+
+    /**
+     * The end of the recording, not a stream that broke off: within a minute of the real length.
+     * The real length is the longest one known (player, saved, from the title), so a short or partial
+     * stream (offline cache, muxed MP4) never makes a book "wysłuchane" in the middle.
+     */
+    private fun reallyAtEnd(id: String, positionMs: Long, playerDurationMs: Long): Boolean {
+        val fromTitle = Library.find(id)?.durationMinutes()?.let { it * 60_000L } ?: 0L
+        val length = maxOf(playerDurationMs, Positions.duration(id), fromTitle)
+        if (length <= 0) return false
+        return positionMs >= length - 60_000L
+    }
+
+    /** Ends early twice within this time = give up (no coverage): stay paused at the kept place. */
+    private val breakResumes = mutableMapOf<String, MutableList<Long>>()
+
+    /** Re-resolves the stream (its address may have expired) and plays on from [positionMs]. */
+    private fun resumeAfterBreak(id: String, positionMs: Long) {
+        if (positionMs > 10_000) Positions.save(id, positionMs, 0)
+        val now = System.currentTimeMillis()
+        val recent = breakResumes.getOrPut(id) { mutableListOf() }.apply { removeAll { now - it > 10 * 60_000L } }
+        if (recent.size >= 2) {
+            Diag.log("Stream of $id keeps breaking: paused at ${positionMs / 1000}s")
+            player.pause()
+            return
+        }
+        recent += now
+        YouTube.forget(Library.find(id)?.uri.orEmpty())
+        scope.launch {
+            delay(1_500)
+            val item = runCatching { resolveOne(MediaItem.Builder().setMediaId(id).build()) }.getOrNull() ?: return@launch
+            player.setMediaItems(listOf(item), 0, Positions.get(id).takeIf { it > 0 } ?: positionMs)
+            player.prepare()
+            player.play()
+        }
     }
 
     /**

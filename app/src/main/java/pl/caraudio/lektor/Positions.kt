@@ -39,13 +39,19 @@ object Positions {
 
     fun save(mediaId: String, positionMs: Long, durationMs: Long) {
         if (!ready) return
-        if (durationMs > 0 && positionMs > durationMs - END_MARGIN_MS) {
+        // A length much shorter than the one known before comes from a partial stream (offline cache,
+        // broken download): keep the known length, or a book would count as finished in the middle.
+        val stored = duration(mediaId)
+        val length = if (stored > 0 && durationMs in 1 until stored * 8 / 10) stored else durationMs
+        if (length > 0 && positionMs > length - END_MARGIN_MS) {
+            Diag.log("Positions: $mediaId at ${positionMs / 1000}s of ${length / 1000}s counts as finished")
             markFinished(mediaId)
             return
         }
         val edit = prefs.edit()
-        if (durationMs > 0) edit.putLong("d:$mediaId", durationMs)
+        if (length > 0) edit.putLong("d:$mediaId", length)
         if (positionMs < MIN_MS) {
+            if (get(mediaId) > 0) Diag.log("Positions: $mediaId back to the start (was ${get(mediaId) / 1000}s)")
             edit.remove(mediaId)
         } else {
             edit.putLong(mediaId, positionMs)

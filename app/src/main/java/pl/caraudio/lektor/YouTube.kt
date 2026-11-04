@@ -76,6 +76,11 @@ object YouTube {
             .map { it.toEntry() }
     }
 
+    /** Drops the remembered stream address (it broke off or expired): the next play resolves a fresh one. */
+    fun forget(pageUrl: String) {
+        streamCache.remove(pageUrl)
+    }
+
     /** Blocking; returns a directly playable audio URL for a watch page URL. */
     fun audioUrl(pageUrl: String): String {
         streamCache[pageUrl]?.let { (url, time) ->
