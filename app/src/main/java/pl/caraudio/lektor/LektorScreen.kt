@@ -16,6 +16,10 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import android.widget.Toast
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -228,6 +232,16 @@ fun LektorScreen(controller: MediaController?) {
             onArrange = {
                 menuFor = null
                 startArranging()
+            },
+            onPlayBookmark = { mark ->
+                menuFor = null
+                currentController?.sendCustomCommand(
+                    PlaybackService.CMD_PLAY_BOOKMARK,
+                    Bundle().apply {
+                        putString(PlaybackService.EXTRA_ID, mark.bookId)
+                        putLong(PlaybackService.EXTRA_POSITION, mark.positionMs)
+                    },
+                )
             },
         )
     }
@@ -1275,13 +1289,23 @@ private fun DownloadButton(entry: Entry, onDownload: (remove: Boolean) -> Unit) 
  * then what was listened in green on top.
  */
 @Composable
-private fun LayeredProgress(listened: Float, ready: Float?) {
+private fun LayeredProgress(listened: Float, ready: Float?, marks: List<Float> = emptyList()) {
+    val markColor = LektorColors.Text
     Box(
         Modifier
             .fillMaxWidth()
             .height(6.dp)
             .clip(RoundedCornerShape(3.dp))
             .background(LektorColors.SurfaceHigh)
+            // Bookmarks: thin bright ticks over the bar.
+            .drawWithContent {
+                drawContent()
+                val w = 2.dp.toPx()
+                marks.forEach { f ->
+                    val x = (size.width * f.coerceIn(0f, 1f) - w / 2).coerceIn(0f, size.width - w)
+                    drawRect(markColor, topLeft = Offset(x, 0f), size = Size(w, size.height))
+                }
+            }
     ) {
         if (ready != null && ready > listened) {
             Box(
@@ -1337,7 +1361,10 @@ private fun ListenProgress(entry: Entry) {
         return
     }
     Offline.changes.collectAsStateWithLifecycle().value
-    LayeredProgress(progress, Offline.readyFraction(entry))
+    val bookmarks by Bookmarks.all.collectAsStateWithLifecycle()
+    val total = Positions.duration(entry.id).takeIf { it > 0 } ?: entry.durationMinutes()?.let { it * 60_000L } ?: 0L
+    val marks = if (total > 0) bookmarks.filter { it.bookId == entry.id }.map { it.positionMs.toFloat() / total } else emptyList()
+    LayeredProgress(progress, Offline.readyFraction(entry), marks)
     Spacer(Modifier.height(4.dp))
     val left = Positions.remaining(entry)?.let { "zostało: ${formatTime(it)}" }
     val offline = when {
@@ -1611,6 +1638,7 @@ private fun EmptyState(tab: Tab, emptyPlaylist: Boolean = false) {
 
 @Composable
 private fun MiniPlayer(ui: PlayerUi, controller: MediaController?, onHide: () -> Unit) {
+    val context = LocalContext.current
     // A floating card with a margin on every side, so its whole outline stays clear of the screen's rounded corners.
     Surface(
         color = LektorColors.Player,
@@ -1661,7 +1689,13 @@ private fun MiniPlayer(ui: PlayerUi, controller: MediaController?, onHide: () ->
             val listened = if (ui.durationMs > 0) ui.positionMs.toFloat() / ui.durationMs else 0f
             val buffered = if (ui.durationMs > 0) ui.bufferedMs.toFloat() / ui.durationMs else 0f
             val downloaded = Library.find(ui.mediaId)?.let { Offline.readyFraction(it) } ?: 0f
-            LayeredProgress(listened, maxOf(buffered, downloaded))
+            val bookmarks by Bookmarks.all.collectAsStateWithLifecycle()
+            val marks = if (ui.durationMs > 0) {
+                bookmarks.filter { it.bookId == ui.mediaId }.map { it.positionMs.toFloat() / ui.durationMs }
+            } else {
+                emptyList()
+            }
+            LayeredProgress(listened, maxOf(buffered, downloaded), marks)
             Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 Text(formatTime(ui.positionMs), style = MaterialTheme.typography.labelSmall, color = LektorColors.TextDim)
                 Spacer(Modifier.weight(1f))
@@ -1710,8 +1744,16 @@ private fun MiniPlayer(ui: PlayerUi, controller: MediaController?, onHide: () ->
                 IconButton(onClick = { controller?.sendCustomCommand(PlaybackService.CMD_RECAP, Bundle.EMPTY) }) {
                     Icon(Icons.Rounded.History, "Przypomnij, co było", tint = LektorColors.TextDim)
                 }
-                IconButton(onClick = { controller?.sendCustomCommand(PlaybackService.CMD_SAVE, Bundle.EMPTY) }) {
-                    Icon(Icons.Rounded.BookmarkAdd, "Zapisz na stałe", tint = LektorColors.TextDim)
+                // Bookmark here: the service answers with "Zakładka 1:23:45", shown as a short toast.
+                IconButton(onClick = {
+                    val c = controller ?: return@IconButton
+                    val result = c.sendCustomCommand(PlaybackService.CMD_BOOKMARK, Bundle.EMPTY)
+                    result.addListener({
+                        val text = runCatching { result.get().extras.getString(PlaybackService.EXTRA_TEXT) }.getOrNull()
+                        if (text != null) Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+                    }, ContextCompat.getMainExecutor(context))
+                }) {
+                    Icon(Icons.Rounded.BookmarkAdd, "Dodaj zakładkę", tint = LektorColors.TextDim)
                 }
             }
         }

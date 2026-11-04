@@ -18,6 +18,15 @@ object VoiceCommands {
     data class Save(val number: Int) : Command
     data class Remove(val number: Int) : Command
 
+    /** "zakładka", "zaznacz to miejsce": bookmark the place being listened to. */
+    data object BookmarkAdd : Command
+
+    /** "wróć do zakładki": jump to the bookmark made last in this book. */
+    data object BookmarkGo : Command
+
+    /** "usuń zakładkę" (the last one made) / "usuń wszystkie zakładki" (of this book, asks first). */
+    data class BookmarkRemove(val all: Boolean) : Command
+
     /** "pokaż wszystko", "wyczyść filtr": drop the Moja lista filter. */
     data object ShowAll : Command
 
@@ -72,6 +81,16 @@ object VoiceCommands {
         val forward = text.contains("do przodu") || text.contains("przewiń") || text.contains("naprzód")
         skipMinutes(text, words)?.let { minutes ->
             if (back || forward) return Skip((if (back) -1 else 1) * minutes * 60_000L)
+        }
+
+        // Before the rest: "usuń wszystkie zakładki" must not become "pokaż wszystko".
+        if (text.contains("zakład") || (text.startsWith("zaznacz") && words.size <= 4)) {
+            return when {
+                words.any { w -> REMOVE_VERBS.any { w.startsWith(it) } } ->
+                    BookmarkRemove(all = text.contains("wszystk"))
+                text.contains("do zakład") || text.contains("od zakład") || text.contains("ostatni") -> BookmarkGo
+                else -> BookmarkAdd
+            }
         }
 
         return when {

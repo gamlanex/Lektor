@@ -160,6 +160,7 @@ class ArtworkProvider : ContentProvider() {
         val (res, background, tint) = when (name) {
             "mic" -> Triple(R.drawable.ic_mic, "#3A2A0A", "#FFB547")
             "playlists" -> Triple(R.drawable.ic_playlists, "#12301E", "#4ADE80")
+            "bookmark" -> Triple(R.drawable.ic_bookmark, "#0F2A3A", "#5CC8FF")
             else -> return null
         }
         val drawable = ContextCompat.getDrawable(context!!, res) ?: return null

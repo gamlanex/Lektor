@@ -18,6 +18,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
@@ -375,6 +378,97 @@ internal fun booksLabel(n: Int): String {
 }
 
 /**
+ * "Zakładki (n)" in the book's panel: each bookmark with ▶ (play from there) and ✕ (remove, with
+ * "Cofnij" for the last one removed), plus "Usuń wszystkie" after a confirmation.
+ */
+@Composable
+private fun BookmarkSection(entry: Entry, onPlay: (Bookmark) -> Unit) {
+    val all by Bookmarks.all.collectAsStateWithLifecycle()
+    val marks = all.filter { it.bookId == entry.id }.sortedBy { it.positionMs }
+    var lastRemoved by remember { mutableStateOf<Bookmark?>(null) }
+    var confirmAll by remember { mutableStateOf(false) }
+
+    Spacer(Modifier.height(12.dp))
+    Text(
+        if (marks.isEmpty()) "Zakładki" else "Zakładki (${marks.size})",
+        style = MaterialTheme.typography.labelMedium,
+        color = LektorColors.TextDim,
+    )
+    if (marks.isEmpty() && lastRemoved == null) {
+        Text(
+            "Brak. Dodasz je przyciskiem z zakładką w odtwarzaczu albo mówiąc „zakładka”.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LektorColors.TextDim,
+            modifier = Modifier.padding(vertical = 6.dp),
+        )
+    }
+    marks.forEach { mark ->
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { onPlay(mark) }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Bookmark, null, tint = LektorColors.Chat, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(clockLabel(mark.positionMs), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                bookmarkDate(mark.createdAt),
+                style = MaterialTheme.typography.bodySmall,
+                color = LektorColors.TextDim,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { onPlay(mark) }) {
+                Icon(Icons.Rounded.PlayArrow, "Graj od zakładki", tint = LektorColors.Accent)
+            }
+            IconButton(onClick = {
+                Bookmarks.remove(mark)
+                lastRemoved = mark
+            }) {
+                Icon(Icons.Rounded.Close, "Usuń zakładkę", tint = LektorColors.TextDim)
+            }
+        }
+    }
+    val removed = lastRemoved
+    if (removed != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Usunięto ${clockLabel(removed.positionMs)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = LektorColors.TextDim,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = {
+                Bookmarks.restore(removed)
+                lastRemoved = null
+            }) { Text("Cofnij", color = LektorColors.Accent) }
+        }
+    }
+    if (marks.size > 1) {
+        TextButton(onClick = { confirmAll = true }) {
+            Text("Usuń wszystkie zakładki", color = LektorColors.Error)
+        }
+    }
+    if (confirmAll) {
+        AlertDialog(
+            onDismissRequest = { confirmAll = false },
+            title = { Text("Usunąć wszystkie zakładki?") },
+            text = { Text("${marks.size} zakładek w „${entry.title}”. Tego nie da się cofnąć.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    Bookmarks.removeAll(entry.id)
+                    lastRemoved = null
+                    confirmAll = false
+                }) { Text("Usuń", color = LektorColors.Error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmAll = false }) { Text("Anuluj") } },
+        )
+    }
+}
+
+/**
  * Long press on a book: one panel for everything about it. The top part is about this book
  * (playlists, download, remove); the bottom part, set apart, is about the whole list shown
  * ("Ułóż kolejność książek" enters the arrange mode for all of them).
@@ -389,6 +483,7 @@ internal fun BookMenuSheet(
     onDownload: (remove: Boolean) -> Unit,
     onRemove: () -> Unit,
     onArrange: () -> Unit,
+    onPlayBookmark: (Bookmark) -> Unit,
 ) {
     val playlists by Playlists.all.collectAsStateWithLifecycle()
     val running by Offline.progress.collectAsStateWithLifecycle()
@@ -451,6 +546,8 @@ internal fun BookMenuSheet(
                     newName = null
                 }
             }
+
+            BookmarkSection(entry, onPlayBookmark)
 
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

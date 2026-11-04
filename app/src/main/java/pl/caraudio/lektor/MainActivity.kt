@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
         MediaCache.init(this)
         Offline.init(this)
         Playlists.init(this)
+        Bookmarks.init(this)
         LektorColors.light = Settings.lightTheme
         requestPermissions()
         setContent {

@@ -61,6 +61,19 @@ class PlaybackService : MediaLibraryService() {
         const val PLAYLISTS = "playlists"
         const val PLAYLIST_PREFIX = "playlist:"
 
+        /** "Zakładki" tile on Moja lista: books with bookmarks, each a folder of its bookmarks. */
+        const val BOOKMARKS = "bookmarks"
+        const val BOOKMARK_BOOK_PREFIX = "bookmarks:"
+
+        /** Player button (car and phone): bookmark the place being listened to; the label comes back in [EXTRA_TEXT]. */
+        const val ACTION_BOOKMARK = "pl.caraudio.lektor.BOOKMARK"
+        val CMD_BOOKMARK = SessionCommand(ACTION_BOOKMARK, Bundle.EMPTY)
+
+        /** Phone: play book [EXTRA_ID] from bookmark [EXTRA_POSITION]. */
+        const val ACTION_PLAY_BOOKMARK = "pl.caraudio.lektor.PLAY_BOOKMARK"
+        const val EXTRA_POSITION = "position"
+        val CMD_PLAY_BOOKMARK = SessionCommand(ACTION_PLAY_BOOKMARK, Bundle.EMPTY)
+
         /** Short phrases that end a chat conversation. */
         private val CHAT_END = Regex("^\\s*(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
 
@@ -177,6 +190,9 @@ class PlaybackService : MediaLibraryService() {
 
     /** Item waiting for "tak" after "Czy na pewno skasować …?" (and which list it is on). */
     private var pendingRemove: Pair<String, Assistant.ListContext>? = null
+
+    /** Book whose bookmarks all go after "tak" to "Usunąć wszystkie zakładki…?". */
+    private var pendingBookmarkClear: String? = null
     private val CONFIRM = Regex("(?i)^\\s*(tak|tak tak|tak usuń|tak skasuj|potwierdzam)\\b")
 
     /** First few words of a long YouTube title, enough to recognise it when spoken. */
@@ -193,6 +209,7 @@ class PlaybackService : MediaLibraryService() {
         Positions.init(this)
         Tags.init(this)
         Playlists.init(this)
+        Bookmarks.init(this)
         Settings.init(this)
         Diag.init(this)
         voice = VoiceInput(this, CarVoiceListener())
@@ -275,6 +292,9 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch {
+            Bookmarks.all.collect { notifyBookmarks() }
+        }
+        scope.launch {
             Library.results.collect { session.notifyChildrenChanged(RESULTS, it.size + 1, null) }
         }
         scope.launch {
@@ -316,6 +336,8 @@ class PlaybackService : MediaLibraryService() {
                 .add(CMD_SPEED)
                 .add(CMD_RECAP)
                 .add(CMD_DOWNLOAD)
+                .add(CMD_BOOKMARK)
+                .add(CMD_PLAY_BOOKMARK)
                 .apply { JUMP_COMMANDS.values.forEach { add(it) } }
                 .build()
             Diag.log("Controller connected: ${controller.packageName}")
@@ -379,7 +401,19 @@ class PlaybackService : MediaLibraryService() {
                 }
                 return result
             }
+            if (customCommand.customAction == ACTION_BOOKMARK) {
+                val mark = bookmarkFromButton()
+                return Futures.immediateFuture(
+                    SessionResult(
+                        SessionResult.RESULT_SUCCESS,
+                        Bundle().apply {
+                            putString(EXTRA_TEXT, mark?.let { "Zakładka ${clockLabel(it.positionMs)}" } ?: "Nic teraz nie gra")
+                        },
+                    )
+                )
+            }
             when (customCommand.customAction) {
+                ACTION_PLAY_BOOKMARK -> args.getString(EXTRA_ID)?.let { id -> playFrom(id, args.getLong(EXTRA_POSITION)) }
                 // During a conversation the mic button continues it (interrupting the answer); otherwise a search.
                 ACTION_TALK -> requestListen(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT, "Mic button")
                 ACTION_MIC_TEST -> playWhenFound(record())
@@ -439,12 +473,15 @@ class PlaybackService : MediaLibraryService() {
                     folder(RESULTS, getString(R.string.tab_results)),
                     folder(CHAT, getString(R.string.tab_chat), AutoHints.GRID),
                 )
-                MY_LIST -> listOf(myListTalkItem(), playlistsTile()) + myListItems()
+                MY_LIST -> listOf(myListTalkItem(), playlistsTile(), bookmarksTile()) + myListItems()
                 PLAYLISTS -> playlistFolders()
+                BOOKMARKS -> bookmarkBooks()
                 RESULTS -> listOf(talkItem()) + numberedResults()
                 CHAT -> phaseTiles(inRoom = false) + ChatLog.messages.value.mapNotNull { chatItem(it, inList = true) }
                 else -> if (parentId.startsWith(PLAYLIST_PREFIX)) {
                     playlistItems(parentId.removePrefix(PLAYLIST_PREFIX))
+                } else if (parentId.startsWith(BOOKMARK_BOOK_PREFIX)) {
+                    bookmarkItems(parentId.removePrefix(BOOKMARK_BOOK_PREFIX))
                 } else if (parentId.startsWith(ROOM_PREFIX)) {
                     enterRoom(parentId)
                     phaseTiles(inRoom = true)
@@ -538,6 +575,16 @@ class PlaybackService : MediaLibraryService() {
                 // Answer the car at once with a "Słucham…" screen: holding the request until the AI is done
                 // left Android Auto showing "Getting your selection" for 15 s, and drivers tapped again.
                 return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(startVoiceTurn(mode)), 0, 0))
+            }
+            // A bookmark tapped in the car: its book, from that place.
+            mediaItems.singleOrNull()?.mediaId?.let(Bookmarks::parseMediaId)?.let { (bookId, position) ->
+                Diag.log("Bookmark: play $bookId from ${position / 1000}s by ${controller.packageName}")
+                moveSavedPosition(bookId, position)
+                return Futures.transform(
+                    resolve(listOf(MediaItem.Builder().setMediaId(bookId).build())),
+                    { items -> MediaSession.MediaItemsWithStartPosition(items!!, 0, position) },
+                    MoreExecutors.directExecutor(),
+                )
             }
             recapOfferAfterBreak(mediaItems, controller)?.let { return it }
             return Futures.transform(
@@ -1094,6 +1141,8 @@ class PlaybackService : MediaLibraryService() {
             if (item.mediaId.startsWith(CHAT_PREFIX)) {
                 return ChatLog.find(item.mediaId.removePrefix(CHAT_PREFIX))?.let { chatItem(it) }
             }
+            // A bookmark resolves to its book (the start position is set by the caller).
+            Bookmarks.parseMediaId(item.mediaId)?.let { (bookId, _) -> return Library.find(bookId)?.let { resolveEntry(it) } }
             Library.find(item.mediaId) ?: return item.takeIf { it.localConfiguration != null }
         }
         return resolveEntry(entry)
@@ -1138,6 +1187,7 @@ class PlaybackService : MediaLibraryService() {
                 setVoiceStatus("Dotknij, żeby mówić dalej")
                 showStatus("Dotknij „${modeAction(mode)}”, żeby mówić dalej", modeLabel(mode), Phase.IDLE)
                 pendingRemove = null
+                pendingBookmarkClear = null
                 followUpAfterReply = false
                 finish(mutableListOf())
                 return@launch
@@ -1183,6 +1233,7 @@ class PlaybackService : MediaLibraryService() {
             setPhase(Phase.IDLE)
             // Nothing (more) said: end the dialog, bring back what was playing; a pending delete is cancelled.
             pendingRemove = null
+            pendingBookmarkClear = null
             followUpAfterReply = false
             val afterReply = followUpTurn
             followUpTurn = false
@@ -1232,6 +1283,19 @@ class PlaybackService : MediaLibraryService() {
             return mutableListOf<MediaItem>() to ""
         }
 
+        // Answer to "Usunąć wszystkie zakładki tej książki?": "tak" removes them, anything else keeps them.
+        pendingBookmarkClear?.let { id ->
+            pendingBookmarkClear = null
+            followUpAfterReply = false
+            if (CONFIRM.containsMatchIn(text)) {
+                val count = Bookmarks.removeAll(id)
+                setVoiceStatus("Usunięto zakładki: $count")
+                return listOfNotNull(replyItem("Usunąłem zakładki.")).toMutableList() to "Usunąłem zakładki."
+            }
+            setVoiceStatus("Zakładki zostają")
+            return mutableListOf<MediaItem>() to ""
+        }
+
         // Answer to "Minęło 5 dni. Przypomnieć, co było?"
         pendingRecapOffer?.let { id ->
             pendingRecapOffer = null
@@ -1245,7 +1309,9 @@ class PlaybackService : MediaLibraryService() {
             followUpAfterReply = false
             val result = runCommand(command, text, context)
             // In the car the question is answered right away, without pressing anything.
-            if (pendingRemove != null && fromVoice) followUpAfterReply = result.first.isNotEmpty()
+            if ((pendingRemove != null || pendingBookmarkClear != null) && fromVoice) {
+                followUpAfterReply = result.first.isNotEmpty()
+            }
             return result
         }
 
@@ -1437,6 +1503,51 @@ class PlaybackService : MediaLibraryService() {
                 previousId = null
                 setVoiceStatus("„$text” – gram")
                 runCatching { done += resolveEntry(entry) }.onFailure { Log.w(TAG, "Cannot resolve ${entry.id}", it) }
+            }
+            VoiceCommands.BookmarkAdd -> {
+                val mark = bookmarkHere()
+                val msg = if (mark == null) "Nic teraz nie gra." else "Zakładka: ${spokenPlace(mark.positionMs)}."
+                setVoiceStatus(mark?.let { "Zakładka ${clockLabel(it.positionMs)}" } ?: msg)
+                // The book plays on after the short confirmation.
+                if (mark != null && previousId == null) previousId = mark.bookId
+                replyItem(msg)?.let { done += it }
+                return done to msg
+            }
+            VoiceCommands.BookmarkGo -> {
+                val id = currentBookId()
+                val mark = id?.let { Bookmarks.latest(it) }
+                if (id == null || mark == null) {
+                    val msg = if (id == null) "Nic teraz nie gra." else "Ta książka nie ma zakładek."
+                    setVoiceStatus(msg)
+                    replyItem(msg)?.let { done += it }
+                    return done to msg
+                }
+                // The book comes back (finish) at its saved place, which is now the bookmark.
+                Diag.log("Voice: back to bookmark of $id at ${mark.positionMs / 1000}s")
+                moveSavedPosition(id, mark.positionMs)
+                previousId = id
+                setVoiceStatus("Od zakładki ${clockLabel(mark.positionMs)}")
+            }
+            is VoiceCommands.BookmarkRemove -> {
+                val id = currentBookId()
+                val marks = id?.let { Bookmarks.of(it) }.orEmpty()
+                val msg = when {
+                    id == null -> "Nic teraz nie gra."
+                    marks.isEmpty() -> "Ta książka nie ma zakładek."
+                    command.all -> {
+                        pendingBookmarkClear = id
+                        "Usunąć wszystkie zakładki tej książki? Jest ich ${marks.size}."
+                    }
+                    else -> {
+                        val mark = Bookmarks.latest(id)!!
+                        Bookmarks.remove(mark)
+                        "Usunąłem zakładkę: ${spokenPlace(mark.positionMs)}."
+                    }
+                }
+                if (id != null && previousId == null) previousId = id
+                setVoiceStatus(msg)
+                replyItem(msg)?.let { done += it }
+                return done to msg
             }
             is VoiceCommands.Save -> {
                 // Saving makes sense only from Wyniki.
@@ -1676,6 +1787,18 @@ class PlaybackService : MediaLibraryService() {
      */
     private suspend fun chatRespond(text: String, fromVoice: Boolean): Pair<MutableList<MediaItem>, String> {
         voiceMode = VoiceMode.CHAT
+        // Bookmarks work in a chat too (⏮ continues the last mode): "zakładka", "wróć do zakładki"...
+        VoiceCommands.parse(text)
+            ?.takeIf { it is VoiceCommands.BookmarkAdd || it is VoiceCommands.BookmarkGo || it is VoiceCommands.BookmarkRemove }
+            ?.let { command ->
+                Log.i(TAG, "Voice command in chat: $command")
+                followUpAfterReply = false
+                val result = runCommand(command, text, Assistant.ListContext.RESULTS)
+                if (pendingBookmarkClear != null && fromVoice) followUpAfterReply = result.first.isNotEmpty()
+                return result
+            }
+        // Answer to "Usunąć wszystkie zakładki…?" asked in a chat.
+        if (pendingBookmarkClear != null) return respond(text, fromVoice)
         // "zmień model na lepszy" / "wróć do taniego modelu": switch the chat's model (same API key).
         Assistant.modelSwitch(text)?.let { premium ->
             Settings.chatPremium = premium
@@ -1796,6 +1919,64 @@ class PlaybackService : MediaLibraryService() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    /** Bookmark just made with the player button: its button shows "Zakładka ✓ 1:23:45" for a few seconds. */
+    private var bookmarkFlash: Bookmark? = null
+
+    /** Bookmarks the current book here (or the book a voice request interrupted, where it stopped). */
+    private fun bookmarkHere(): Bookmark? {
+        val current = currentNonTransientId()
+        val id = current ?: previousId ?: return null
+        val position = if (current != null) player.currentPosition else Positions.get(id)
+        return Bookmarks.add(id, position)
+    }
+
+    /** Player button "Zakładka": tone + buzz, and the button confirms with the place. */
+    private fun bookmarkFromButton(): Bookmark? {
+        val mark = bookmarkHere()
+        if (mark == null) {
+            VoiceFeedback.play(VoiceFeedback.Sound.BUSY)
+            return null
+        }
+        VoiceFeedback.play(VoiceFeedback.Sound.HEARD)
+        VoiceFeedback.vibrate(this, twice = false)
+        bookmarkFlash = mark
+        session.setCustomLayout(customLayout())
+        scope.launch {
+            delay(4_000)
+            if (bookmarkFlash == mark) {
+                bookmarkFlash = null
+                session.setCustomLayout(customLayout())
+            }
+        }
+        return mark
+    }
+
+    /**
+     * Makes [positionMs] the saved place of [bookId] before it plays from there (bookmark, "wróć do zakładki").
+     * Playback is paused first, so the periodic save cannot put the old place back meanwhile, and the
+     * guard against big jumps back sees the new place as the saved one.
+     */
+    private fun moveSavedPosition(bookId: String, positionMs: Long) {
+        if (player.isPlaying) {
+            savePosition()
+            player.pause()
+        }
+        Positions.save(bookId, positionMs, 0)
+        lastSeekAt = System.currentTimeMillis()
+    }
+
+    /** Phone: play [bookId] from a bookmark. */
+    private fun playFrom(bookId: String, positionMs: Long) {
+        Diag.log("Bookmark: play $bookId from ${positionMs / 1000}s (phone)")
+        moveSavedPosition(bookId, positionMs)
+        scope.launch {
+            val item = runCatching { resolveOne(MediaItem.Builder().setMediaId(bookId).build()) }.getOrNull() ?: return@launch
+            player.setMediaItems(listOf(item), 0, positionMs)
+            player.prepare()
+            player.play()
+        }
+    }
+
     /** Car buttons ±5 / ±15 min: jump within the book playing now (ignored for AI answers). */
     private fun jumpMinutes(minutes: Int) {
         val id = player.currentMediaItem?.mediaId ?: return
@@ -1863,10 +2044,11 @@ class PlaybackService : MediaLibraryService() {
                 .build(),
             jump(-15, R.drawable.ic_back15),
             jump(15, R.drawable.ic_fwd15),
+            // "Zapisz" (to Moja lista) was here; books being listened to are on the list already.
             CommandButton.Builder()
-                .setDisplayName(getString(R.string.action_save))
-                .setIconResId(R.drawable.ic_save)
-                .setSessionCommand(CMD_SAVE)
+                .setDisplayName(bookmarkFlash?.let { "Zakładka ✓ ${clockLabel(it.positionMs)}" } ?: "Zakładka")
+                .setIconResId(R.drawable.ic_bookmark)
+                .setSessionCommand(CMD_BOOKMARK)
                 .build(),
             CommandButton.Builder()
                 .setDisplayName("Szybkość ${"%.2f".format(speed).trimEnd('0').trimEnd('.', ',')}×")
@@ -1960,6 +2142,87 @@ class PlaybackService : MediaLibraryService() {
         Library.visible(Playlists.select(Library.myList.value, id), null).map { e ->
             playable(e, null, group = if (Positions.get(e.id) > 0) "Słuchane teraz" else "Do posłuchania")
         }
+
+    /** Tile next to "Playlisty" on Moja lista. */
+    private fun bookmarksTile(): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(BOOKMARKS)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Zakładki (${Bookmarks.all.value.count { Library.find(it.bookId) != null }})")
+                    .setArtworkUri(ArtworkProvider.forIcon("bookmark"))
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                    .setExtras(Bundle().apply {
+                        putString(AutoHints.GROUP_TITLE, SHORTCUTS_GROUP)
+                        putInt(AutoHints.BROWSABLE_STYLE, AutoHints.GRID)
+                    })
+                    .build()
+            )
+            .build()
+
+    /** Books with bookmarks (marked most recently first), as cover tiles; each opens its bookmarks. */
+    private fun bookmarkBooks(): List<MediaItem> {
+        val books = Bookmarks.books().mapNotNull { Library.find(it) }
+        if (books.isEmpty()) return listOf(bookmarkHint())
+        return books.map { e ->
+            val count = Bookmarks.of(e.id).size
+            MediaItem.Builder()
+                .setMediaId(BOOKMARK_BOOK_PREFIX + e.id)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(e.title)
+                        .setSubtitle(if (count == 1) "1 zakładka" else "$count zakładk${if (count % 10 in 2..4 && count % 100 !in 12..14) "i" else "ek"}")
+                        .setArtworkUri(ArtworkProvider.forUrl(e.artwork))
+                        .setIsBrowsable(true)
+                        .setIsPlayable(false)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                        .setExtras(Bundle().apply { putInt(AutoHints.PLAYABLE_STYLE, AutoHints.LIST) })
+                        .build()
+                )
+                .build()
+        }
+    }
+
+    private fun bookmarkHint(): MediaItem =
+        MediaItem.Builder()
+            .setMediaId("info:bookmarks")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Nie ma jeszcze zakładek")
+                    .setSubtitle("Przycisk „Zakładka” w odtwarzaczu albo powiedz „zakładka”")
+                    .setIsBrowsable(false)
+                    .setIsPlayable(false)
+                    .build()
+            )
+            .build()
+
+    /** Bookmarks of one book in the order of the recording: "1:23:45", tap = play from there. */
+    private fun bookmarkItems(bookId: String): List<MediaItem> {
+        val e = Library.find(bookId) ?: return emptyList()
+        return Bookmarks.of(bookId).map { mark ->
+            MediaItem.Builder()
+                .setMediaId(Bookmarks.mediaId(mark))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(clockLabel(mark.positionMs))
+                        .setSubtitle(listOf(bookmarkDate(mark.createdAt), shortTitle(e.title)).filter { it.isNotEmpty() }.joinToString(" · "))
+                        .setArtworkUri(ArtworkProvider.forUrl(e.artwork))
+                        .setIsBrowsable(false)
+                        .setIsPlayable(true)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)
+                        .build()
+                )
+                .build()
+        }
+    }
+
+    private fun notifyBookmarks() {
+        session.notifyChildrenChanged(MY_LIST, Library.visibleMyList().size + 3, null)
+        session.notifyChildrenChanged(BOOKMARKS, Bookmarks.books().size, null)
+        Bookmarks.books().forEach { session.notifyChildrenChanged(BOOKMARK_BOOK_PREFIX + it, Bookmarks.of(it).size, null) }
+    }
 
     private fun notifyPlaylists() {
         session.notifyChildrenChanged(PLAYLISTS, Playlists.all.value.size + 1, null)

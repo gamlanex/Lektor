@@ -119,6 +119,22 @@ Głosu w emulatorze nie testowałem.
 - Głos (Moja lista): „pokaż kryminały” = wybór playlisty, „pokaż wszystko” = cała lista;
   „usuń trzecią” na playliście zdejmuje tylko z niej.
 
+## Zakładki
+- Osobno od pozycji słuchania (`Bookmarks.kt`, plik `bookmarks`): zgubienie pozycji ich nie rusza.
+  Usunięcie książki z Mojej listy kasuje też jej zakładki.
+- Telefon: przycisk z zakładką w odtwarzaczu (zamiast dawnego „Zapisz na stałe”) – dźwięk, wibracja,
+  komunikat „Zakładka 1:23:45”. Na pasku postępu (karta i odtwarzacz) jasne kreski w miejscach zakładek.
+- Menu książki (przytrzymanie): sekcja „Zakładki (n)” – ▶ gra od tego miejsca, ✕ usuwa (z „Cofnij”),
+  „Usuń wszystkie zakładki” z potwierdzeniem. Podwójne naciśnięcie w odstępie < 15 s nie robi duplikatu.
+- Auto: przycisk „Zakładka” w odtwarzaczu zamiast „Zapisz” (po naciśnięciu przez 4 s „Zakładka ✓ 1:23:45”).
+  Na Mojej liście w „Skrótach” kafelek **„Zakładki (n)”**: okładki książek z zakładkami, w środku lista
+  zakładek (czas, data); dotknięcie gra od tego miejsca.
+- Głos (⏮ / Słucham, także w czacie): „zakładka”, „dodaj zakładkę”, „zaznacz to miejsce” – dodaje;
+  „wróć do zakładki” – ostatnio dodana zakładka tej książki; „usuń zakładkę” – ostatnio dodana;
+  „usuń wszystkie zakładki” – pyta „na pewno?”, „tak” kasuje.
+- Granie od zakładki najpierw przestawia zapisaną pozycję (i pauzuje), żeby ochrona przed cofnięciem
+  pozycji o > 5 min nie trzymała starego miejsca. Wpisy w `diag.log`: „Bookmark added/removed/play”.
+
 ## Etap 2: rozmowa z AI
 
 Włączenie: na telefonie ikona ✨ w nagłówku → wybierz **OpenAI** (domyślnie) lub **Claude** →

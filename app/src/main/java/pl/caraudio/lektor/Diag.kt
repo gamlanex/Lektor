@@ -24,7 +24,8 @@ object Diag {
 
     @Synchronized
     fun log(message: String) {
-        Log.i(TAG, message)
+        // runCatching: plain unit tests have no android.util.Log.
+        runCatching { Log.i(TAG, message) }
         val f = file ?: return
         runCatching {
             // Keep only the newer half once the file grows too big.

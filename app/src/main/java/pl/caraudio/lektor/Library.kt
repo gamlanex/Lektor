@@ -132,6 +132,7 @@ object Library {
         _myList.value = _myList.value.filterNot { it.id == id }
         persist()
         Playlists.forget(id)
+        Bookmarks.removeAll(id)
     }
 
     private fun persist() {
