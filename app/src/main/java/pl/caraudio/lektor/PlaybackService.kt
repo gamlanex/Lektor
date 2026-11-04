@@ -2021,14 +2021,20 @@ class PlaybackService : MediaLibraryService() {
     private fun customLayout(): ImmutableList<CommandButton> {
         val speed = if (::player.isInitialized) player.playbackParameters.speed else 1.0f
         // Listening or thinking: one "Czekaj…" button (pressing it only ticks), so nobody presses five times.
+        // In the chat, in every phase, also the model in use; a press switches it, nothing else happens.
+        val modelButton = CommandButton.Builder()
+            .setDisplayName("Model: ${Settings.chatModel}")
+            .setIconResId(R.drawable.ic_model)
+            .setSessionCommand(CMD_CHAT_MODEL)
+            .build()
+        val inChat = voiceMode == VoiceMode.CHAT
         if (chatPhase == Phase.LISTEN || chatPhase == Phase.THINK) {
-            return ImmutableList.of(
-                CommandButton.Builder()
-                    .setDisplayName("Czekaj…")
-                    .setIconResId(R.drawable.ic_think)
-                    .setSessionCommand(CMD_TALK)
-                    .build(),
-            )
+            val wait = CommandButton.Builder()
+                .setDisplayName("Czekaj…")
+                .setIconResId(R.drawable.ic_think)
+                .setSessionCommand(CMD_TALK)
+                .build()
+            return if (inChat) ImmutableList.of(wait, modelButton) else ImmutableList.of(wait)
         }
         if (voiceOnScreen()) {
             val mic = CommandButton.Builder()
@@ -2036,16 +2042,7 @@ class PlaybackService : MediaLibraryService() {
                 .setIconResId(R.drawable.ic_mic)
                 .setSessionCommand(CMD_TALK)
                 .build()
-            if (voiceMode != VoiceMode.CHAT) return ImmutableList.of(mic)
-            // In the chat also the model in use; a press switches it, nothing else happens.
-            return ImmutableList.of(
-                mic,
-                CommandButton.Builder()
-                    .setDisplayName("Model: ${Settings.chatModel}")
-                    .setIconResId(R.drawable.ic_model)
-                    .setSessionCommand(CMD_CHAT_MODEL)
-                    .build(),
-            )
+            return if (inChat) ImmutableList.of(mic, modelButton) else ImmutableList.of(mic)
         }
         fun jump(minutes: Int, icon: Int) = CommandButton.Builder()
             .setDisplayName((if (minutes < 0) "Cofnij " else "Do przodu ") + "${kotlin.math.abs(minutes)} min")
