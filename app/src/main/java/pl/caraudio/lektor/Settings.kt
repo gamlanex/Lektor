@@ -7,7 +7,7 @@ import android.content.SharedPreferences
 object Settings {
     enum class Provider { OPENAI, ANTHROPIC }
 
-    const val DEFAULT_OPENAI_MODEL = "gpt-5-mini"
+    const val DEFAULT_OPENAI_MODEL = "gpt-6.1-terra"
 
     private lateinit var prefs: SharedPreferences
 
@@ -35,7 +35,7 @@ object Settings {
         set(value) = prefs.edit().putString("openai_model", value.trim()).apply()
 
     /** The chat's "lepszy" (better, dearer) OpenAI model; the basic one is [openAiModel]. */
-    const val DEFAULT_OPENAI_PREMIUM_MODEL = "gpt-5"
+    const val DEFAULT_OPENAI_PREMIUM_MODEL = "gpt-6.2-sol"
 
     var openAiPremiumModel: String
         get() = prefs.getString("openai_premium_model", null)?.ifBlank { null } ?: DEFAULT_OPENAI_PREMIUM_MODEL

@@ -28,6 +28,14 @@ object OpenAiBackend : Assistant.Backend {
     /** Some models reject reasoning_effort; after the first such error it is no longer sent. */
     private var sendReasoningEffort = true
 
+    /**
+     * Newer models (gpt-6.1-*) refuse function tools with reasoning in Chat Completions unless
+     * reasoning_effort is "none"; leaving the field out does not help (they reason by default).
+     * Set after the first such error, then sent with every tool call.
+     */
+    private var effortWithTools: String? = null
+    private var effortModel: String? = null
+
     private val tools: JSONArray = JSONArray().apply {
         Assistant.TOOLS.forEach { spec ->
             put(
@@ -194,7 +202,15 @@ object OpenAiBackend : Assistant.Backend {
             .put("messages", messages)
         if (withTools) body.put("tools", tools)
         // Spoken dialog in a car: keep latency down.
-        if (sendReasoningEffort) body.put("reasoning_effort", effort)
+        // Learned for one model; another model set in Settings starts fresh.
+        if (effortModel != Settings.openAiModel) {
+            effortModel = Settings.openAiModel
+            effortWithTools = null
+            sendReasoningEffort = true
+        }
+        val forced = effortWithTools.takeIf { withTools }
+        if (forced != null) body.put("reasoning_effort", forced)
+        else if (sendReasoningEffort) body.put("reasoning_effort", effort)
 
         val request = Request.Builder()
             .url(URL)
@@ -217,6 +233,12 @@ object OpenAiBackend : Assistant.Backend {
         val errorParam = error?.optString("param").orEmpty()
         val errorMessage = error?.optString("message").orEmpty()
 
+        // "Function tools with reasoning_effort are not supported … set reasoning_effort to 'none'".
+        if (code == 400 && withTools && effortWithTools == null && errorMessage.contains("'none'")) {
+            Log.i(TAG, "OpenAI ${Settings.openAiModel}: tools need reasoning_effort=none, retrying")
+            effortWithTools = "none"
+            return complete(systemPrompt, conversation, withTools, effort)
+        }
         if (code == 400 && sendReasoningEffort &&
             (errorParam == "reasoning_effort" || errorMessage.contains("reasoning_effort"))
         ) {
