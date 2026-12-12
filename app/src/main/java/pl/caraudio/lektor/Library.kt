@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import pl.caraudio.lektor.books.OwnBooks
 
 /** One playable position on either list. Empty [uri] means "not playable" (e.g. a failed recording). */
 data class Entry(
@@ -43,8 +44,9 @@ object Library {
         _results.value = prefs.getString(KEY_RESULTS, null)?.let(::decode).orEmpty()
     }
 
+    /** Also finds own books ("Moje książki"), so they play, keep their place and take bookmarks like the rest. */
     fun find(id: String): Entry? =
-        _myList.value.find { it.id == id } ?: _results.value.find { it.id == id }
+        _myList.value.find { it.id == id } ?: _results.value.find { it.id == id } ?: OwnBooks.find(id)
 
     /** Active filter on Moja lista: [label] shown on screen, [ids] the items that stay visible. */
     data class Filter(val label: String, val ids: Set<String>)

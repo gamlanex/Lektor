@@ -37,6 +37,8 @@ class SpeechStream(
     burstMs: Long = 60_000,
     private val normalThreads: Int = PiperVoice.NORMAL_THREADS,
     private val burstThreads: Int = PiperVoice.BURST_THREADS,
+    /** Called (on the generator thread) with each sentence's index and its real length in bytes. */
+    private val onSentence: (index: Int, bytes: Int) -> Unit = { _, _ -> },
 ) : Closeable {
 
     val sampleRate = synth.sampleRate
@@ -86,6 +88,7 @@ class SpeechStream(
                     generatedChars += sentence.text.length
                     lock.notifyAll()
                 }
+                onSentence(i, bytes.size)
             }
         } catch (t: Throwable) {
             synchronized(lock) { failure = t }
@@ -101,7 +104,15 @@ class SpeechStream(
      * Reads PCM bytes at [position] (from the start of this stream), waiting until they are made.
      * Returns -1 at the end of the chapter.
      */
-    fun read(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+    fun read(position: Long, buffer: ByteArray, offset: Int, length: Int): Int = try {
+        readBlocking(position, buffer, offset, length)
+    } catch (e: InterruptedException) {
+        // The player cancels a load (seek, stop) by interrupting its loading thread.
+        Thread.currentThread().interrupt()
+        throw java.io.InterruptedIOException("Speech read interrupted")
+    }
+
+    private fun readBlocking(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
         synchronized(lock) {
             demand = max(demand, position + 1)
             lock.notifyAll()

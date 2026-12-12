@@ -59,6 +59,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -147,7 +148,8 @@ import kotlinx.coroutines.withContext
 private enum class Tab(val label: String) {
     RESULTS("Szukaj"),
     CHAT("Czat"),
-    MY_LIST("Moja lista");
+    MY_LIST("Moja lista"),
+    BOOKS("Książki");
 
     /** Read on every use, so it follows the light/dark switch. */
     val color: Color
@@ -155,6 +157,7 @@ private enum class Tab(val label: String) {
             RESULTS -> LektorColors.Search
             CHAT -> LektorColors.Chat
             MY_LIST -> LektorColors.MyList
+            BOOKS -> LektorColors.Books
         }
 }
 
@@ -187,6 +190,7 @@ fun LektorScreen(controller: MediaController?) {
     val chatMessages by ChatLog.messages.collectAsStateWithLifecycle()
     val myListFilter by Library.myListFilter.collectAsStateWithLifecycle()
     val results by Library.results.collectAsStateWithLifecycle()
+    val ownBooks by pl.caraudio.lektor.books.OwnBooks.entries.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -584,6 +588,7 @@ fun LektorScreen(controller: MediaController?) {
                 myCount = myList.size,
                 resultCount = results.size,
                 chatCount = chatMessages.size,
+                booksCount = ownBooks.size,
                 onSelect = {
                     tab = it
                     arranging = false
@@ -635,7 +640,25 @@ fun LektorScreen(controller: MediaController?) {
                     arrangeOrder = arrangeOrder.toMutableList().apply { add(to.index, removeAt(from.index)) }
                 }
 
-                if (tab == Tab.CHAT) {
+                if (tab == Tab.BOOKS) {
+                    OwnBooksPage(
+                        playingId = player?.mediaId,
+                        isPlaying = player?.isPlaying == true,
+                        onPlay = { e ->
+                            if (player?.mediaId == e.id && playerHidden) playerHidden = false else controller?.playId(e.id)
+                        },
+                        onPlayAt = { e, positionMs ->
+                            playerHidden = false
+                            controller?.sendCustomCommand(
+                                PlaybackService.CMD_PLAY_BOOKMARK,
+                                Bundle().apply {
+                                    putString(PlaybackService.EXTRA_ID, e.id)
+                                    putLong(PlaybackService.EXTRA_POSITION, positionMs)
+                                },
+                            )
+                        },
+                    )
+                } else if (tab == Tab.CHAT) {
                     ChatModelChip()
                     Spacer(Modifier.height(8.dp))
                     ChatView(
@@ -1064,6 +1087,7 @@ private fun TabbedPage(
     myCount: Int,
     resultCount: Int,
     chatCount: Int,
+    booksCount: Int,
     onSelect: (Tab) -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -1103,7 +1127,8 @@ private fun TabbedPage(
                     Triple(Tab.MY_LIST, Icons.Rounded.Bookmarks, myCount),
                     Triple(Tab.RESULTS, Icons.Rounded.Search, resultCount),
                     Triple(Tab.CHAT, Icons.Rounded.Forum, chatCount),
-                ).forEach { (mode, icon, count) ->
+                    Triple(Tab.BOOKS, Icons.Rounded.AutoStories, booksCount),
+                ).forEach { (mode, icon, _) ->
                     val selected = mode == tab
                     val textColor = if (selected) mode.color else mode.color.copy(alpha = 0.65f)
                     Row(
@@ -1127,8 +1152,6 @@ private fun TabbedPage(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Text("$count", color = textColor.copy(alpha = 0.75f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
             }

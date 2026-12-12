@@ -20,6 +20,10 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import pl.caraudio.lektor.books.BookAudio
+import pl.caraudio.lektor.books.OwnBooks
+import pl.caraudio.lektor.books.RoutingDataSource
+import pl.caraudio.lektor.books.VoiceStore
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -225,7 +229,11 @@ class PlaybackService : MediaLibraryService() {
         // Everything played or downloaded lands in one on-device cache, so books also play without coverage.
         MediaCache.init(this)
         Offline.init(this)
-        val dataSource = MediaCache.dataSourceFactory()
+        // Own books ("lektorbook://") are read aloud live by Piper; everything else goes through the cache.
+        OwnBooks.init(this)
+        BookAudio.init(this)
+        VoiceStore.refresh(this)
+        val dataSource = RoutingDataSource.Factory(MediaCache.dataSourceFactory())
 
         // Download ahead as set in Settings ("Zapas w przód"); time wins over the default size cap.
         val bufferMs = Settings.bufferMinutes * 60_000
@@ -253,6 +261,7 @@ class PlaybackService : MediaLibraryService() {
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             .build()
         player.addListener(PositionKeeper())
+        publishOwnBookPlayhead()
 
         session = MediaLibrarySession.Builder(this, WheelButtonsPlayer(player), Callback())
             .setCustomLayout(customLayout())
@@ -321,6 +330,7 @@ class PlaybackService : MediaLibraryService() {
         savePosition()
         bargeIn.stop()
         scope.cancel()
+        BookAudio.release()
         voice.destroy()
         speech.shutdown()
         recordingThread.shutdown()
@@ -1065,6 +1075,25 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Tells the own-book source where playback is, so it reads (and Piper generates) only about two
+     * minutes ahead instead of filling the whole player buffer.
+     */
+    private fun publishOwnBookPlayhead() {
+        scope.launch {
+            while (true) {
+                val id = player.currentMediaItem?.mediaId
+                if (id != null && OwnBooks.isOwn(id)) {
+                    BookAudio.playheadBook = OwnBooks.bookId(id)
+                    BookAudio.playheadMs = player.currentPosition
+                } else {
+                    BookAudio.playheadMs = -1
+                }
+                delay(500)
+            }
+        }
+    }
+
     /** Last seek made by the listener (or by us to a saved place), see savePosition(). */
     private var lastSeekAt = 0L
 
@@ -1091,6 +1120,8 @@ class PlaybackService : MediaLibraryService() {
      * stream (offline cache, muxed MP4) never makes a book "wysłuchane" in the middle.
      */
     private fun reallyAtEnd(id: String, positionMs: Long, playerDurationMs: Long): Boolean {
+        // An own book is made on the phone: its stream ends only where the text ends.
+        if (OwnBooks.isOwn(id)) return true
         val fromTitle = Library.find(id)?.durationMinutes()?.let { it * 60_000L } ?: 0L
         val length = maxOf(playerDurationMs, Positions.duration(id), fromTitle)
         if (length <= 0) return false

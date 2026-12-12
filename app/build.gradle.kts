@@ -91,6 +91,8 @@ dependencies {
     // On-device Piper voice for "Moje książki". 1.13.x: 2.x dropped the espeak phonemizer Polish voices need.
     // Not in git (48 MB): download sherpa-onnx-1.13.8.aar from github.com/k2-fsa/sherpa-onnx releases into app/libs.
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
+    // Unpacks the downloaded voice (.tar.bz2).
+    implementation("org.apache.commons:commons-compress:1.27.1")
 
     testImplementation("junit:junit:4.13.2")
 }

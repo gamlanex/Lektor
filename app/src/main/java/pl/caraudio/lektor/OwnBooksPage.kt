@@ -1,0 +1,361 @@
+package pl.caraudio.lektor
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import pl.caraudio.lektor.books.BookAudio
+import pl.caraudio.lektor.books.BookParser
+import pl.caraudio.lektor.books.OwnBooks
+import pl.caraudio.lektor.books.OwnChapter
+import pl.caraudio.lektor.books.VoiceStore
+
+/**
+ * "Książki": the user's own EPUB/TXT books from the phone, read aloud by the Piper voice.
+ * Adding copies the picked file into the app (the original may move or vanish later).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun OwnBooksPage(
+    playingId: String?,
+    isPlaying: Boolean,
+    onPlay: (Entry) -> Unit,
+    onPlayAt: (Entry, Long) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val books by OwnBooks.entries.collectAsStateWithLifecycle()
+    val voice by VoiceStore.state.collectAsStateWithLifecycle()
+    var importing by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var toRemove by remember { mutableStateOf<Entry?>(null) }
+    var askVoice by remember { mutableStateOf(false) }
+    var chaptersOf by remember { mutableStateOf<Entry?>(null) }
+    val positionsVersion by Positions.changes.collectAsStateWithLifecycle()
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importing = true
+        message = null
+        scope.launch {
+            message = withContext(Dispatchers.IO) {
+                try {
+                    val entry = OwnBooks.import(context, uri)
+                    "Dodano: ${entry.title}"
+                } catch (e: BookParser.UnsupportedBook) {
+                    e.message ?: "Nie umiem przeczytać tego pliku"
+                } catch (e: Exception) {
+                    "Nie udało się dodać: ${e.message ?: e}"
+                }
+            }
+            importing = false
+        }
+    }
+    val openPicker = {
+        picker.launch(arrayOf("application/epub+zip", "text/plain", "application/octet-stream"))
+    }
+    val play = { e: Entry ->
+        if (voice is VoiceStore.State.Ready) onPlay(e) else askVoice = true
+    }
+
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = { openPicker() },
+                enabled = !importing,
+                colors = ButtonDefaults.buttonColors(containerColor = LektorColors.Books, contentColor = LektorColors.Surface),
+            ) {
+                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Dodaj książkę")
+            }
+            Spacer(Modifier.width(10.dp))
+            if (importing) {
+                CircularProgressIndicator(Modifier.size(20.dp), color = LektorColors.Books, strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Wczytuję…", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("EPUB lub TXT z telefonu", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        message?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (voice !is VoiceStore.State.Ready) {
+            Spacer(Modifier.height(10.dp))
+            VoiceCard(voice) { VoiceStore.download(context) }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (books.isEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Rounded.AutoStories, null, tint = LektorColors.Books.copy(alpha = 0.6f), modifier = Modifier.size(48.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("Nie masz jeszcze własnych książek", color = LektorColors.Text)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Dodaj plik EPUB lub TXT – lektor przeczyta go bez internetu.",
+                    color = LektorColors.TextDim,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(books, key = { it.id }) { e ->
+                    val current = playingId == e.id
+                    val progress = remember(e.id, positionsVersion / 12) { Positions.progress(e) }
+                    val chapters = remember(e.id) { OwnBooks.info(e.id)?.first }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (current) LektorColors.Books.copy(alpha = 0.18f) else LektorColors.Surface)
+                            .combinedClickable(onClick = { play(e) }, onLongClick = { toRemove = e })
+                            .heightIn(min = 64.dp)
+                            .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoStories,
+                            null,
+                            tint = if (current && isPlaying) LektorColors.Books else LektorColors.TextDim,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                e.title,
+                                color = LektorColors.Text,
+                                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val details = listOfNotNull(
+                                e.subtitle.removeSuffix("czyta Piper").removeSuffix(" · ").ifBlank { null },
+                                chapters?.let { "rozdz.: $it" },
+                                progress?.let { "${(it * 100).toInt()}%" },
+                            ).joinToString(" · ")
+                            if (details.isNotEmpty()) {
+                                Text(details, color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                            if (progress != null && progress > 0f) {
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                                    color = LektorColors.Books,
+                                    trackColor = LektorColors.Books.copy(alpha = 0.15f),
+                                )
+                            }
+                        }
+                        IconButton(onClick = { if (voice is VoiceStore.State.Ready) chaptersOf = e else askVoice = true }) {
+                            Icon(Icons.Rounded.FormatListBulleted, "Rozdziały", tint = LektorColors.TextDim)
+                        }
+                        IconButton(onClick = { toRemove = e }) {
+                            Icon(Icons.Rounded.DeleteOutline, "Usuń", tint = LektorColors.TextDim)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    toRemove?.let { e ->
+        AlertDialog(
+            onDismissRequest = { toRemove = null },
+            containerColor = LektorColors.Surface,
+            title = { Text("Usunąć książkę?") },
+            text = { Text("${e.title}\n\nZniknie z aplikacji (plik na telefonie zostaje).") },
+            confirmButton = {
+                TextButton(onClick = {
+                    OwnBooks.remove(e.id)
+                    Bookmarks.removeAll(e.id)
+                    toRemove = null
+                }) { Text("Usuń", color = LektorColors.Error) }
+            },
+            dismissButton = { TextButton(onClick = { toRemove = null }) { Text("Anuluj") } },
+        )
+    }
+
+    if (askVoice) {
+        val metered = remember { Offline.onMeteredNetwork(context) }
+        AlertDialog(
+            onDismissRequest = { askVoice = false },
+            containerColor = LektorColors.Surface,
+            title = { Text("Najpierw głos lektora") },
+            text = {
+                Column {
+                    Text("Do czytania potrzebny jest głos (ok. ${VoiceStore.SIZE_MB} MB, raz). Potem czyta bez internetu.")
+                    if (metered) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Uwaga: jesteś na danych komórkowych – lepiej pobrać przez Wi-Fi.",
+                            color = LektorColors.Error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    VoiceStore.download(context)
+                    askVoice = false
+                }) { Text("Pobierz", color = LektorColors.Books) }
+            },
+            dismissButton = { TextButton(onClick = { askVoice = false }) { Text("Anuluj") } },
+        )
+    }
+
+    chaptersOf?.let { e ->
+        var chapters by remember(e.id) { mutableStateOf<List<Pair<OwnChapter, Long>>?>(null) }
+        LaunchedEffect(e.id) {
+            chapters = withContext(Dispatchers.IO) {
+                runCatching { BookAudio.chapterStartsMs(OwnBooks.bookId(e.id)) }.getOrDefault(emptyList())
+            }
+        }
+        val position = Positions.get(e.id)
+        AlertDialog(
+            onDismissRequest = { chaptersOf = null },
+            containerColor = LektorColors.Surface,
+            title = { Text("Rozdziały", maxLines = 1) },
+            text = {
+                val list = chapters
+                if (list == null) {
+                    CircularProgressIndicator(color = LektorColors.Books)
+                } else {
+                    val currentIndex = list.indexOfLast { it.second <= position }
+                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                        items(list.size) { i ->
+                            val (chapter, startMs) = list[i]
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .combinedClickable(onClick = {
+                                        chaptersOf = null
+                                        // The timeline sharpens while the book plays: take the start as it is now.
+                                        scope.launch {
+                                            val now = withContext(Dispatchers.IO) {
+                                                runCatching { BookAudio.chapterStartsMs(OwnBooks.bookId(e.id))[i].second }.getOrDefault(startMs)
+                                            }
+                                            onPlayAt(e, now)
+                                        }
+                                    })
+                                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                            ) {
+                                Text(
+                                    chapter.title,
+                                    color = if (i == currentIndex) LektorColors.Books else LektorColors.Text,
+                                    fontWeight = if (i == currentIndex) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(clock(startMs), color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { chaptersOf = null }) { Text("Zamknij") } },
+        )
+    }
+}
+
+/** Voice not on the phone yet: what it is, a download button, progress or the error. */
+@Composable
+private fun VoiceCard(state: VoiceStore.State, onDownload: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(LektorColors.Books.copy(alpha = 0.12f))
+            .padding(12.dp)
+    ) {
+        when (state) {
+            is VoiceStore.State.Downloading -> {
+                Text("Pobieram głos lektora… ${(state.fraction * 100).toInt()}%", color = LektorColors.Text)
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { state.fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = LektorColors.Books,
+                    trackColor = LektorColors.Books.copy(alpha = 0.15f),
+                )
+            }
+            else -> {
+                Text(
+                    if (state is VoiceStore.State.Failed) "Nie udało się pobrać głosu: ${state.message}"
+                    else "Głos lektora (ok. ${VoiceStore.SIZE_MB} MB) trzeba pobrać raz – potem czyta bez internetu.",
+                    color = if (state is VoiceStore.State.Failed) LektorColors.Error else LektorColors.Text,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = onDownload) {
+                    Icon(Icons.Rounded.Download, null, tint = LektorColors.Books, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (state is VoiceStore.State.Failed) "Spróbuj ponownie" else "Pobierz głos", color = LektorColors.Books)
+                }
+            }
+        }
+    }
+}
+
+private fun clock(ms: Long): String {
+    val minutes = ms / 60_000
+    return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
+}

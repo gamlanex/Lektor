@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Debug builds only: a hidden check screen for the "Moje książki" reading engine (started with adb). -->
+<!-- Debug builds only: imports a book from files/books into "Moje książki" (started with adb, for tests). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity
-            android:name=".books.PiperCheckActivity"
+            android:name=".books.ImportCheckActivity"
             android:exported="true"
-            android:label="Piper check" />
+            android:label="Import check" />
     </application>
 </manifest>
