@@ -137,6 +137,9 @@ class PlaybackService : MediaLibraryService() {
 
         /** Phone paused playback to listen; resume it when the request did not start something else. */
         const val EXTRA_WAS_PLAYING = "was_playing"
+
+        /** Chat question spoken on the phone: after the answer the service listens on, as in the car. */
+        const val EXTRA_FROM_VOICE = "from_voice"
         val CMD_ASK = SessionCommand(ACTION_ASK, Bundle.EMPTY)
 
         /** Media ids of spoken AI replies. */
@@ -389,7 +392,7 @@ class PlaybackService : MediaLibraryService() {
                         Assistant.ListContext.RESULTS
                     }
                     val (items, reply) = if (chat) {
-                        chatRespond(text, fromVoice = false)
+                        chatRespond(text, fromVoice = args.getBoolean(EXTRA_FROM_VOICE))
                     } else {
                         respond(text, fromVoice = false, context)
                     }

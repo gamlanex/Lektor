@@ -400,7 +400,7 @@ fun LektorScreen(controller: MediaController?) {
     }
 
     // Every finished search switches to "Wyniki"; the toggle can switch back anytime.
-    fun search(text: String) {
+    fun search(text: String, fromVoice: Boolean = false) {
         val q = text.trim()
         if (q.isEmpty()) {
             state = SearchState.IDLE
@@ -427,6 +427,8 @@ fun LektorScreen(controller: MediaController?) {
                 Bundle().apply {
                     putString(PlaybackService.EXTRA_TEXT, q)
                     putBoolean(PlaybackService.EXTRA_WAS_PLAYING, pausedForVoice)
+                    // Spoken question: the service listens for the next one after reading the answer.
+                    putBoolean(PlaybackService.EXTRA_FROM_VOICE, fromVoice)
                 },
             )
             pausedForVoice = false
@@ -490,7 +492,7 @@ fun LektorScreen(controller: MediaController?) {
 
             override fun onResult(text: String) {
                 setLevel(0f)
-                search(text)
+                search(text, fromVoice = true)
             }
 
             override fun onError(message: String) {
