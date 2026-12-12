@@ -60,13 +60,9 @@ class SpeechStreamTest {
         val list = sentences(20)
         // Burst for the first 3 s of audio, then normal threads.
         SpeechStream(synth, list, 10, tmp(), aheadMs = 100_000, burstMs = 3_000, normalThreads = 2, burstThreads = 8).use { s ->
-            val buf = ByteArray(1 shl 16)
-            var pos = 0L
-            while (true) {
-                val n = s.read(pos, buf, 0, buf.size)
-                if (n < 0) break
-                pos += n
-            }
+            // No reader while it generates: a waiting reader would (rightly) keep the burst on.
+            val deadline = System.currentTimeMillis() + 10_000
+            while (!s.progress.second && System.currentTimeMillis() < deadline) Thread.sleep(10)
             assertEquals("Zdanie 10", synth.calls.first().first)
             assertEquals(10, synth.calls.size)
             assertEquals(8, synth.calls.first().second)

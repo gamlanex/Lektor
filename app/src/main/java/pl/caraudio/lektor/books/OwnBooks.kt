@@ -29,12 +29,14 @@ object OwnBooks {
     const val ID_PREFIX = "own:"
 
     private lateinit var root: File
+    private lateinit var appContext: Context
     private val _entries = MutableStateFlow<List<Entry>>(emptyList())
     val entries: StateFlow<List<Entry>> = _entries
 
     @Synchronized
     fun init(context: Context) {
         if (::root.isInitialized) return
+        appContext = context.applicationContext
         root = File(context.filesDir, "own_books").apply { mkdirs() }
         _entries.value = root.listFiles()?.filter { File(it, "meta.json").exists() }
             ?.mapNotNull { runCatching { entryOf(it.name, JSONObject(File(it, "meta.json").readText())) }.getOrNull() }
@@ -58,9 +60,30 @@ object OwnBooks {
         return add(name, bytes)
     }
 
+    /** Text PDFs only: a scan (pictures of pages) has no text to read. */
+    private fun parsePdf(fileName: String, bytes: ByteArray): LocalBook {
+        val tmp = File(appContext.cacheDir, "import.pdf")
+        try {
+            tmp.writeBytes(bytes)
+            val pages = PdfExtractor.pages(tmp)
+            if (PdfText.isScan(pages)) {
+                throw BookParser.UnsupportedBook(
+                    "Ten PDF nie zawiera tekstu – to skan albo same obrazy stron. Lektor czyta tylko PDF-y z tekstem " +
+                        "(takie, w których da się zaznaczyć i skopiować zdanie).",
+                )
+            }
+            return BookParser.parseTxt(PdfText.toPlainText(pages), fileName.substringBeforeLast('.'))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun isPdf(fileName: String, bytes: ByteArray) =
+        fileName.endsWith(".pdf", ignoreCase = true) || (bytes.size > 4 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "%PDF")
+
     @Synchronized
     fun add(fileName: String, bytes: ByteArray): Entry {
-        val book = BookParser.parse(fileName, bytes)
+        val book = if (isPdf(fileName, bytes)) parsePdf(fileName, bytes) else BookParser.parse(fileName, bytes)
         val id = UUID.randomUUID().toString().take(8)
         val dir = dir(id).apply { mkdirs() }
         val chapters = JSONArray()

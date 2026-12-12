@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FormatListBulleted
@@ -79,6 +81,7 @@ fun OwnBooksPage(
     val voice = voiceStates[VoiceStore.current.id] ?: VoiceStore.State.Missing
     var importing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var refused by remember { mutableStateOf<String?>(null) }
     var toRemove by remember { mutableStateOf<Entry?>(null) }
     var askVoice by remember { mutableStateOf(false) }
     var chaptersOf by remember { mutableStateOf<Entry?>(null) }
@@ -89,21 +92,22 @@ fun OwnBooksPage(
         importing = true
         message = null
         scope.launch {
-            message = withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 try {
                     val entry = OwnBooks.import(context, uri)
-                    "Dodano: ${entry.title}"
+                    message = "Dodano: ${entry.title}"
                 } catch (e: BookParser.UnsupportedBook) {
-                    e.message ?: "Nie umiem przeczytać tego pliku"
+                    // Not a book Lektor can read (a scanned PDF, an unknown format): explained in a popup.
+                    refused = e.message ?: "Nie umiem przeczytać tego pliku."
                 } catch (e: Exception) {
-                    "Nie udało się dodać: ${e.message ?: e}"
+                    refused = "Nie udało się dodać pliku: ${e.message ?: e}"
                 }
             }
             importing = false
         }
     }
     val openPicker = {
-        picker.launch(arrayOf("application/epub+zip", "text/plain", "application/octet-stream"))
+        picker.launch(arrayOf("application/epub+zip", "text/plain", "application/pdf", "application/octet-stream"))
     }
     val play = { e: Entry ->
         if (voice is VoiceStore.State.Ready) onPlay(e) else askVoice = true
@@ -126,7 +130,7 @@ fun OwnBooksPage(
                 Spacer(Modifier.width(8.dp))
                 Text("Wczytuję…", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
             } else {
-                Text("EPUB lub TXT z telefonu", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+                Text("EPUB, TXT lub PDF z telefonu", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
             }
         }
         message?.let {
@@ -145,7 +149,7 @@ fun OwnBooksPage(
                 Text("Nie masz jeszcze własnych książek", color = LektorColors.Text)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Dodaj plik EPUB lub TXT – lektor przeczyta go bez internetu.",
+                    "Dodaj plik EPUB, TXT lub PDF – lektor przeczyta go bez internetu.",
                     color = LektorColors.TextDim,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -214,6 +218,16 @@ fun OwnBooksPage(
         }
     }
 
+    refused?.let { text ->
+        AlertDialog(
+            onDismissRequest = { refused = null },
+            containerColor = LektorColors.Surface,
+            title = { Text("Nieobsługiwana zawartość pliku") },
+            text = { Text(text) },
+            confirmButton = { TextButton(onClick = { refused = null }) { Text("OK", color = LektorColors.Books) } },
+        )
+    }
+
     toRemove?.let { e ->
         AlertDialog(
             onDismissRequest = { toRemove = null },
@@ -268,10 +282,12 @@ fun OwnBooksPage(
             }
         }
         val position = Positions.get(e.id)
+        val allMarks by Bookmarks.all.collectAsStateWithLifecycle()
+        val marks = allMarks.filter { it.bookId == e.id }.sortedBy { it.positionMs }
         AlertDialog(
             onDismissRequest = { chaptersOf = null },
             containerColor = LektorColors.Surface,
-            title = { Text("Rozdziały", maxLines = 1) },
+            title = { Text(if (marks.isEmpty()) "Rozdziały" else "Zakładki i rozdziały", maxLines = 1) },
             text = {
                 val list = chapters
                 if (list == null) {
@@ -279,6 +295,35 @@ fun OwnBooksPage(
                 } else {
                     val currentIndex = list.indexOfLast { it.second <= position }
                     LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                        // Bookmarks (added with the player's bookmark button or "zakładka" by voice) come first.
+                        items(marks.size) { m ->
+                            val mark = marks[m]
+                            val chapterTitle = list.lastOrNull { it.second <= mark.positionMs }?.first?.title
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .combinedClickable(onClick = {
+                                        chaptersOf = null
+                                        onPlayAt(e, mark.positionMs)
+                                    })
+                                    .padding(start = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.Bookmark, null, tint = LektorColors.Books, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    listOfNotNull(clockExact(mark.positionMs), chapterTitle).joinToString(" · "),
+                                    color = LektorColors.Text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { Bookmarks.remove(mark) }) {
+                                    Icon(Icons.Rounded.Close, "Usuń zakładkę", tint = LektorColors.TextDim, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
                         items(list.size) { i ->
                             val (chapter, startMs) = list[i]
                             Row(
@@ -354,6 +399,11 @@ private fun VoiceCard(state: VoiceStore.State, onDownload: () -> Unit) {
             }
         }
     }
+}
+
+private fun clockExact(ms: Long): String {
+    val s = ms / 1000
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
 private fun clock(ms: Long): String {

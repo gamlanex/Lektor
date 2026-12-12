@@ -61,6 +61,12 @@ object Bookmarks {
         Diag.log("Bookmark removed: ${mark.bookId} at ${mark.positionMs / 1000}s")
     }
 
+    /** New positions for some bookmarks (own books after a voice change: same sentence, other time). */
+    fun move(changes: Map<Bookmark, Long>) {
+        if (changes.isEmpty()) return
+        update(_all.value.map { m -> changes[m]?.let { m.copy(positionMs = it) } ?: m })
+    }
+
     /** Puts back a bookmark removed a moment ago ("Cofnij"). */
     fun restore(mark: Bookmark) {
         if (mark !in _all.value) update(_all.value + mark)

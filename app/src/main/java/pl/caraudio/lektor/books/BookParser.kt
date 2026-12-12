@@ -32,7 +32,7 @@ object BookParser {
         return when {
             fileName.endsWith(".epub", ignoreCase = true) || isZip(bytes) -> parseEpub(bytes, name)
             fileName.endsWith(".txt", ignoreCase = true) || !looksBinary(bytes) -> parseTxt(decodeText(bytes), name)
-            else -> throw UnsupportedBook("Nieobsługiwany format: $fileName (tylko EPUB i TXT)")
+            else -> throw UnsupportedBook("Nieobsługiwany format: $fileName (obsługiwane: EPUB, TXT i PDF z tekstem)")
         }
     }
 

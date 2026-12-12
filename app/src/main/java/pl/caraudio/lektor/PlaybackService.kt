@@ -43,6 +43,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,6 +62,9 @@ class PlaybackService : MediaLibraryService() {
         const val ROOT = "root"
         const val MY_LIST = "my_list"
         const val RESULTS = "results"
+
+        /** Fourth car tab: own books ("Książki"), read by Piper. */
+        const val OWN_BOOKS = "own_books"
 
         /** Folder with one folder per playlist, reached from a tile on Moja lista (no tab of its own). */
         const val PLAYLISTS = "playlists"
@@ -316,6 +321,13 @@ class PlaybackService : MediaLibraryService() {
             Bookmarks.all.collect { notifyBookmarks() }
         }
         scope.launch {
+            // Progress counts only roughly (like the phone list), so the car list is not redrawn every few seconds.
+            val progress = Positions.changes.map { it / 12 }.distinctUntilChanged()
+            combine(OwnBooks.entries, VoiceStore.states, progress) { books, _, _ -> books.size }.collect {
+                session.notifyChildrenChanged(OWN_BOOKS, it + 1, null)
+            }
+        }
+        scope.launch {
             Library.results.collect { session.notifyChildrenChanged(RESULTS, it.size + 1, null) }
         }
         scope.launch {
@@ -494,12 +506,14 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val children = when (parentId) {
-                // Same tabs as the phone: Moja lista, Szukaj, Czat. Playlists live inside Moja lista.
+                // Same tabs as the phone: Moja lista, Szukaj, Czat, Książki (Android Auto shows up to 4).
                 ROOT -> listOf(
                     folder(MY_LIST, getString(R.string.tab_my_list), AutoHints.GRID),
                     folder(RESULTS, getString(R.string.tab_results)),
                     folder(CHAT, getString(R.string.tab_chat), AutoHints.GRID),
+                    folder(OWN_BOOKS, getString(R.string.tab_own_books)),
                 )
+                OWN_BOOKS -> ownBookItems()
                 MY_LIST -> listOf(myListTalkItem(), playlistsTile(), bookmarksTile()) + myListItems()
                 PLAYLISTS -> playlistFolders()
                 BOOKMARKS -> bookmarkBooks()
@@ -2099,8 +2113,17 @@ class PlaybackService : MediaLibraryService() {
         }
         val newPosition = withContext(Dispatchers.IO) {
             val index = ownId?.let { runCatching { BookAudio.sentenceAtMs(OwnBooks.bookId(it), oldPosition) }.getOrNull() }
+            // Bookmarks of own books stay on their sentence too.
+            val markSentences = Bookmarks.all.value.filter { OwnBooks.isOwn(it.bookId) }.mapNotNull { m ->
+                runCatching { m to BookAudio.sentenceAtMs(OwnBooks.bookId(m.bookId), m.positionMs) }.getOrNull()
+            }
             Settings.bookVoice = voice.id
             BookAudio.release()
+            Bookmarks.move(
+                markSentences.mapNotNull { (m, i) ->
+                    runCatching { m to BookAudio.startMsOfSentence(OwnBooks.bookId(m.bookId), i) }.getOrNull()
+                }.toMap()
+            )
             if (ownId == null || index == null) null
             else runCatching { BookAudio.startMsOfSentence(OwnBooks.bookId(ownId), index) }.getOrNull()
         }
@@ -2399,6 +2422,32 @@ class PlaybackService : MediaLibraryService() {
             session.notifyChildrenChanged(PLAYLIST_PREFIX + it, Playlists.select(Library.myList.value, it).size, null)
         }
     }
+
+    /** Car "Książki": started books first (most recent on top), like Moja lista; a note while the voice is missing. */
+    private fun ownBookItems(): List<MediaItem> {
+        val books = Library.visible(OwnBooks.entries.value, null)
+        if (books.isEmpty()) return listOf(infoItem("own:info", "Brak własnych książek", "Dodaj EPUB, TXT lub PDF w telefonie (zakładka Książki)"))
+        val items = books.mapIndexed { i, e ->
+            playable(e, i + 1, group = if (Positions.get(e.id) > 0) "Słuchane teraz" else "Do posłuchania")
+        }
+        if (!VoiceStore.isReady()) {
+            return listOf(infoItem("own:info", "Głos lektora nie jest pobrany", "Pobierz go w telefonie: Ustawienia, Głos lektora")) + items
+        }
+        return items
+    }
+
+    private fun infoItem(id: String, title: String, subtitle: String): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(false)
+                    .build()
+            )
+            .build()
 
     private fun myListItems(): List<MediaItem> =
         Library.visibleMyList().mapIndexed { i, e ->
