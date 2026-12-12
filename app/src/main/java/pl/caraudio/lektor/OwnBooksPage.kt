@@ -75,7 +75,8 @@ fun OwnBooksPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val books by OwnBooks.entries.collectAsStateWithLifecycle()
-    val voice by VoiceStore.state.collectAsStateWithLifecycle()
+    val voiceStates by VoiceStore.states.collectAsStateWithLifecycle()
+    val voice = voiceStates[VoiceStore.current.id] ?: VoiceStore.State.Missing
     var importing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var toRemove by remember { mutableStateOf<Entry?>(null) }
@@ -238,7 +239,7 @@ fun OwnBooksPage(
             title = { Text("Najpierw głos lektora") },
             text = {
                 Column {
-                    Text("Do czytania potrzebny jest głos (ok. ${VoiceStore.SIZE_MB} MB, raz). Potem czyta bez internetu.")
+                    Text("Do czytania potrzebny jest głos (ok. ${VoiceStore.current.sizeMb} MB, raz). Potem czyta bez internetu.")
                     if (metered) {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -340,7 +341,7 @@ private fun VoiceCard(state: VoiceStore.State, onDownload: () -> Unit) {
             else -> {
                 Text(
                     if (state is VoiceStore.State.Failed) "Nie udało się pobrać głosu: ${state.message}"
-                    else "Głos lektora (ok. ${VoiceStore.SIZE_MB} MB) trzeba pobrać raz – potem czyta bez internetu.",
+                    else "Głos lektora (ok. ${VoiceStore.current.sizeMb} MB) trzeba pobrać raz – potem czyta bez internetu.",
                     color = if (state is VoiceStore.State.Failed) LektorColors.Error else LektorColors.Text,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -358,4 +359,38 @@ private fun VoiceCard(state: VoiceStore.State, onDownload: () -> Unit) {
 private fun clock(ms: Long): String {
     val minutes = ms / 60_000
     return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
+}
+
+/** Settings: which Piper voice reads own books; a voice not on the phone offers its download. */
+@Composable
+fun BookVoicePicker(selected: String, onSelect: (String) -> Unit) {
+    val context = LocalContext.current
+    val states by VoiceStore.states.collectAsStateWithLifecycle()
+    Column {
+        Text("Głos lektora (Książki)", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "Można też powiedzieć: „głos kobiecy”, „głos męski”.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LektorColors.TextDim,
+        )
+        VoiceStore.VOICES.forEach { v ->
+            val state = states[v.id] ?: VoiceStore.State.Missing
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                androidx.compose.material3.RadioButton(
+                    selected = selected == v.id,
+                    enabled = state is VoiceStore.State.Ready,
+                    onClick = { onSelect(v.id) },
+                )
+                Text(v.label, modifier = Modifier.weight(1f), color = LektorColors.Text)
+                when (state) {
+                    is VoiceStore.State.Ready -> Unit
+                    is VoiceStore.State.Downloading ->
+                        Text("${(state.fraction * 100).toInt()}%", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+                    else -> TextButton(onClick = { VoiceStore.download(context, v.id) }) {
+                        Text(if (state is VoiceStore.State.Failed) "Ponów" else "Pobierz ${v.sizeMb} MB", color = LektorColors.Books)
+                    }
+                }
+            }
+        }
+    }
 }

@@ -26,6 +26,7 @@ class PiperDataSource : BaseDataSource(true) {
     private var uri: Uri? = null
     private var bookId = ""
     private var stream: SpeechStream? = null
+    private var opened = false
     private var base = 0L
     private var position = 0L
     private var header = ByteArray(0)
@@ -40,11 +41,9 @@ class PiperDataSource : BaseDataSource(true) {
         val declared = BookTimeline.evenOf(minOf(MAX_DATA, total + total / 7 + 60 * bytesPerSecond))
         header = wavHeader(rate, declared)
         position = dataSpec.position
-        val (s, b) = BookAudio.streamFor(id, maxOf(0L, position - HEADER_SIZE))
-        stream = s
-        base = b
         bookId = id
         uri = dataSpec.uri
+        opened = true
         transferStarted(dataSpec)
         return C.LENGTH_UNSET.toLong()
     }
@@ -60,7 +59,23 @@ class PiperDataSource : BaseDataSource(true) {
         }
         val dataPosition = position - HEADER_SIZE
         holdBack(dataPosition)
-        val s = stream ?: throw IOException("Not opened")
+        // The stream starts on the first audio read: a player that only reads the header (then
+        // seeks to the saved place) must not set Piper reading from the beginning.
+        if (stream == null && dataPosition < LEAD_IN_BYTES_MAX && aimedFarAhead(dataPosition)) {
+            // Start of the file read only before the seek to the saved place: silence, no Piper.
+            val n = minOf(length.toLong(), LEAD_IN_BYTES_MAX - dataPosition).toInt()
+            java.util.Arrays.fill(buffer, offset, offset + n, 0)
+            position += n
+            bytesTransferred(n)
+            return n
+        }
+        val s = stream ?: run {
+            if (!opened) throw IOException("Not opened")
+            val (created, b) = BookAudio.streamFor(bookId, dataPosition)
+            stream = created
+            base = b
+            created
+        }
         val streamPosition = dataPosition - base
         val n = if (streamPosition < 0) {
             // Before this stream's start (should not happen): silence keeps the timeline intact.
@@ -74,6 +89,13 @@ class PiperDataSource : BaseDataSource(true) {
         position += n
         bytesTransferred(n)
         return n
+    }
+
+    /** The player is about to play this book well past [dataPosition] (it is going to seek there). */
+    private fun aimedFarAhead(dataPosition: Long): Boolean {
+        val playhead = BookAudio.playheadMs
+        if (playhead < 0 || BookAudio.playheadBook != bookId) return false
+        return playhead * bytesPerSecond / 1000 > dataPosition + 10 * bytesPerSecond
     }
 
     /** Waits while the player reads far ahead of what is playing (interrupted when it cancels the load). */
@@ -94,8 +116,9 @@ class PiperDataSource : BaseDataSource(true) {
     override fun getUri(): Uri? = uri
 
     override fun close() {
-        if (stream != null) {
-            stream = null
+        stream = null
+        if (opened) {
+            opened = false
             transferEnded()
         }
         uri = null
@@ -109,6 +132,9 @@ class PiperDataSource : BaseDataSource(true) {
         const val SCHEME = "lektorbook"
         const val HEADER_SIZE = 44L
         private const val PLAYER_AHEAD_MS = 90_000L
+
+        /** At most this much silence (64 KB, ~1.5 s) is served before a pending seek. */
+        private const val LEAD_IN_BYTES_MAX = 64 * 1024L
 
         /** The largest data size a WAV header can hold (~27 h of this voice). */
         private const val MAX_DATA = 0xFFFF_FFF0L - 36

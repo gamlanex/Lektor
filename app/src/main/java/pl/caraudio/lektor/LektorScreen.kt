@@ -390,6 +390,15 @@ fun LektorScreen(controller: MediaController?) {
                 aiOn = Settings.hasApiKey
                 showSettings = false
             },
+            onBookVoice = { id ->
+                // The service switches (and keeps the place of a book playing now).
+                val c = currentController
+                if (c != null) {
+                    c.sendCustomCommand(PlaybackService.CMD_BOOK_VOICE, Bundle().apply { putString(PlaybackService.EXTRA_VOICE, id) })
+                } else {
+                    Settings.bookVoice = id
+                }
+            },
         )
     }
 
@@ -717,7 +726,8 @@ fun LektorScreen(controller: MediaController?) {
 /** AI provider, API keys and OpenAI model. Keys are stored only on this phone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
+private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit, onBookVoice: (String) -> Unit) {
+    var bookVoice by remember { mutableStateOf(Settings.bookVoice) }
     var provider by remember { mutableStateOf(Settings.provider) }
     var openAiKey by remember { mutableStateOf(Settings.openAiKey) }
     var anthropicKey by remember { mutableStateOf(Settings.anthropicKey) }
@@ -883,6 +893,8 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
                     }
                     Switch(checked = bargeIn, onCheckedChange = { bargeIn = it })
                 }
+                Spacer(Modifier.height(12.dp))
+                BookVoicePicker(selected = bookVoice, onSelect = { bookVoice = it })
             }
         },
         confirmButton = {
@@ -898,6 +910,7 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
                 Settings.wifiOnly = wifiOnly
                 Settings.cacheLimitGb = cacheLimitGb
                 Settings.bargeIn = bargeIn
+                if (bookVoice != Settings.bookVoice) onBookVoice(bookVoice)
                 onSave()
             }) { Text("Zapisz") }
         },

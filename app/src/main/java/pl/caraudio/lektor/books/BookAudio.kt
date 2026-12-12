@@ -40,8 +40,11 @@ object BookAudio {
 
     @Synchronized
     private fun voice(): PiperVoice {
-        voice?.let { return it }
-        val dir = VoiceStore.dir(appContext)
+        val wanted = VoiceStore.current.id
+        voice?.let { if (it.name == wanted) return it }
+        // Another voice was chosen: its timing differs, so the timelines start over too.
+        release()
+        val dir = VoiceStore.dir(appContext, wanted)
         if (!PiperVoice.isInstalled(dir)) throw java.io.IOException("Głos lektora nie jest pobrany")
         return PiperVoice(dir).also { voice = it }
     }
@@ -49,14 +52,16 @@ object BookAudio {
     fun sampleRate(): Int = voice().sampleRate
 
     @Synchronized
-    private fun session(bookId: String): Session = sessions.getOrPut(bookId) {
+    private fun session(bookId: String): Session = voice().let { sessions.getOrPut(bookId) {
         // One book at a time: an earlier one lets go of its stream and cache file.
         sessions.values.forEach { it.close() }
         sessions.clear()
         val data = OwnBooks.load(bookId)
-        val durations = File(OwnBooks.dir(bookId), "durations.bin")
-        Session(data, BookTimeline.load(data, durations, voice().sampleRate * 2L), durations)
-    }
+        val v = voice()
+        // Each voice speaks at its own pace: real sentence lengths are kept per voice.
+        val durations = File(OwnBooks.dir(bookId), "durations-${v.name}.bin")
+        Session(data, BookTimeline.load(data, durations, v.sampleRate * 2L), durations)
+    } }
 
     private fun Session.close() {
         stream?.close()
@@ -103,6 +108,18 @@ object BookAudio {
         val index = s.timeline.sentenceAt(positionMs * voice().sampleRate * 2L / 1000)
         s.data.chapters.lastOrNull { it.firstSentence <= index }
     }.getOrNull()
+
+    /** Sentence playing at [positionMs] with the current voice (to keep the place when the voice changes). */
+    fun sentenceAtMs(bookId: String, positionMs: Long): Int {
+        val s = session(bookId)
+        return s.timeline.sentenceAt(positionMs * voice().sampleRate * 2L / 1000)
+    }
+
+    /** Where sentence [index] starts with the current voice. */
+    fun startMsOfSentence(bookId: String, index: Int): Long {
+        val s = session(bookId)
+        return s.timeline.startByte(index) * 1000 / (voice().sampleRate * 2L)
+    }
 
     /** Start (ms) of each chapter on the book's timeline. */
     fun chapterStartsMs(bookId: String): List<Pair<OwnChapter, Long>> {

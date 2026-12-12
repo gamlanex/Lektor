@@ -6,19 +6,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import pl.caraudio.lektor.Settings
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 /**
- * The Piper voice is not in the app (110 MB): it is downloaded once, on first use, from the
- * sherpa-onnx releases on GitHub (k2-fsa/sherpa-onnx, tag tts-models) into files/piper/<voice>.
+ * Piper voices for own books. None ships with the app (60-110 MB each): a voice is downloaded once,
+ * when first chosen, from the sherpa-onnx releases on GitHub (k2-fsa/sherpa-onnx, tag tts-models)
+ * into files/piper/<voice>. The chosen one is [Settings.bookVoice].
  */
 object VoiceStore {
 
@@ -29,41 +32,62 @@ object VoiceStore {
         data class Failed(val message: String) : State()
     }
 
-    const val VOICE = PiperVoice.DEFAULT_VOICE
-    const val SIZE_MB = 110
-    private const val URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-$VOICE.tar.bz2"
+    data class Voice(val id: String, val label: String, val spoken: String, val sizeMb: Int)
+
+    /** Picked by the user after listening (2026-12-12); darkman was rejected (foreign accent). */
+    val VOICES = listOf(
+        Voice("pl_PL-bass-high", "Męski (Bass)", "męski", 110),
+        Voice("pl_PL-gosia-medium", "Kobiecy (Gosia)", "kobiecy", 64),
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val _state = MutableStateFlow<State>(State.Missing)
-    val state: StateFlow<State> = _state
+    private val _states = MutableStateFlow<Map<String, State>>(emptyMap())
+    val states: StateFlow<Map<String, State>> = _states
 
-    fun dir(context: Context) = File(context.filesDir, "piper/$VOICE")
+    fun voice(id: String) = VOICES.find { it.id == id } ?: VOICES.first()
+
+    /** The voice books are read with now. */
+    val current: Voice get() = voice(Settings.bookVoice)
+
+    fun dir(context: Context, id: String = current.id) = File(context.filesDir, "piper/$id")
+
+    fun state(id: String): State = _states.value[id] ?: State.Missing
+
+    fun isReady(id: String = current.id) = state(id) is State.Ready
+
+    private fun set(id: String, state: State) = _states.update { it + (id to state) }
 
     fun refresh(context: Context) {
-        if (_state.value is State.Downloading) return
-        _state.value = if (PiperVoice.isInstalled(dir(context))) State.Ready else State.Missing
+        VOICES.forEach { v ->
+            if (state(v.id) !is State.Downloading) {
+                set(v.id, if (PiperVoice.isInstalled(dir(context, v.id))) State.Ready else State.Missing)
+            }
+        }
     }
 
-    fun download(context: Context) {
-        if (_state.value is State.Downloading || _state.value is State.Ready) return
+    fun download(context: Context, id: String = current.id) {
+        val s = state(id)
+        if (s is State.Downloading || s is State.Ready) return
         val app = context.applicationContext
-        _state.value = State.Downloading(0f)
+        val voice = voice(id)
+        set(id, State.Downloading(0f))
         scope.launch {
-            val target = dir(app)
-            val tmp = File(app.filesDir, "piper/.download").apply { deleteRecursively(); mkdirs() }
+            val target = dir(app, id)
+            val tmp = File(app.filesDir, "piper/.download-$id").apply { deleteRecursively(); mkdirs() }
             try {
+                val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-$id.tar.bz2"
                 val client = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).build()
-                client.newCall(Request.Builder().url(URL).build()).execute().use { response ->
+                client.newCall(Request.Builder().url(url).build()).execute().use { response ->
                     if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
                     val body = response.body ?: throw Exception("Pusta odpowiedź")
-                    val total = body.contentLength().takeIf { it > 0 } ?: (SIZE_MB * 1_000_000L)
+                    val total = body.contentLength().takeIf { it > 0 } ?: (voice.sizeMb * 1_000_000L)
                     val counting = Counting(body.byteStream()) { read ->
-                        _state.value = State.Downloading((read.toFloat() / total).coerceIn(0f, 0.99f))
+                        set(id, State.Downloading((read.toFloat() / total).coerceIn(0f, 0.99f)))
                     }
                     TarArchiveInputStream(BZip2CompressorInputStream(counting.buffered())).use { tar ->
                         while (true) {
                             val entry = tar.nextEntry ?: break
-                            // "vits-piper-pl_PL-bass-high/espeak-ng-data/..." -> "espeak-ng-data/..."
+                            // "vits-piper-pl_PL-gosia-medium/espeak-ng-data/..." -> "espeak-ng-data/..."
                             val name = entry.name.substringAfter('/', "")
                             if (name.isEmpty() || name.contains("..")) continue
                             val out = File(tmp, name)
@@ -80,10 +104,10 @@ object VoiceStore {
                 target.deleteRecursively()
                 target.parentFile?.mkdirs()
                 if (!tmp.renameTo(target)) throw Exception("Nie mogę zapisać głosu")
-                _state.value = State.Ready
+                set(id, State.Ready)
             } catch (e: Exception) {
                 tmp.deleteRecursively()
-                _state.value = State.Failed(e.message ?: e.toString())
+                set(id, State.Failed(e.message ?: e.toString()))
             }
         }
     }

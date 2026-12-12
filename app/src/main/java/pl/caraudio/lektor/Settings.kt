@@ -91,6 +91,11 @@ object Settings {
         get() = prefs.getBoolean("barge_in", true)
         set(value) = prefs.edit().putBoolean("barge_in", value).apply()
 
+    /** Piper voice for own books ("Książki"), see VoiceStore.VOICES. */
+    var bookVoice: String
+        get() = prefs.getString("book_voice", null) ?: "pl_PL-bass-high"
+        set(value) = prefs.edit().putString("book_voice", value).apply()
+
     var lightTheme: Boolean
         get() = prefs.getBoolean("light_theme", false)
         set(value) = prefs.edit().putBoolean("light_theme", value).apply()
