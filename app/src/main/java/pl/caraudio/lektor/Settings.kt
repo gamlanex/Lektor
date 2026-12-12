@@ -86,6 +86,11 @@ object Settings {
         get() = prefs.getInt("cache_limit_gb", 2)
         set(value) = prefs.edit().putInt("cache_limit_gb", value).apply()
 
+    /** Experiment: in a chat, talking over the AI's answer cuts it off and starts listening. */
+    var bargeIn: Boolean
+        get() = prefs.getBoolean("barge_in", true)
+        set(value) = prefs.edit().putBoolean("barge_in", value).apply()
+
     var lightTheme: Boolean
         get() = prefs.getBoolean("light_theme", false)
         set(value) = prefs.edit().putBoolean("light_theme", value).apply()

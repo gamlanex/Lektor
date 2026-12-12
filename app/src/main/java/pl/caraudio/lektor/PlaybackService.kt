@@ -319,6 +319,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         savePosition()
+        bargeIn.stop()
         scope.cancel()
         voice.destroy()
         speech.shutdown()
@@ -724,6 +725,7 @@ class PlaybackService : MediaLibraryService() {
     private fun setPhase(phase: Phase) {
         if (chatPhase == phase) return
         chatPhase = phase
+        if (phase != Phase.SPEAK) bargeIn.stop()
         notifyRoom()
         publishPhase()
     }
@@ -767,6 +769,33 @@ class PlaybackService : MediaLibraryService() {
         if (!::session.isInitialized) return
         session.notifyChildrenChanged(CHAT, ChatLog.messages.value.size + 3, null)
         activeRoom?.let { session.notifyChildrenChanged(it, 3, null) }
+    }
+
+    /** Experiment: talking over a chat answer cuts it off (see [BargeIn]). */
+    private val bargeIn = BargeIn { scope.launch { onBargeIn() } }
+
+    /** A chat answer starts and the conversation goes on after it: listen for the driver talking over it. */
+    private fun startBargeIn() {
+        if (!Settings.bargeIn || voiceMode != VoiceMode.CHAT || !followUpAfterReply || bargeIn.isRunning) return
+        scope.launch {
+            // The mic from the background needs the microphone service (it stays up in a car chat).
+            val fgs = if (MicService.running) "OK" else withContext(Dispatchers.IO) { MicService.startAndWait(this@PlaybackService) }
+            if (fgs != "OK") {
+                Diag.log("Barge-in: no mic service ($fgs)")
+                return@launch
+            }
+            if (chatPhase == Phase.SPEAK && followUpAfterReply) bargeIn.start()
+        }
+    }
+
+    private fun onBargeIn() {
+        if (chatPhase != Phase.SPEAK || voiceMode != VoiceMode.CHAT) return
+        bargeIn.stop()
+        Diag.log("Barge-in: answer cut off, listening")
+        followUpAfterReply = false
+        listenWithStatus(VoiceMode.CHAT, quick = true)
+        // Silence after a false alarm just ends the dialog, as after a normal answer.
+        followUpTurn = true
     }
 
     /** The conversation is over: mic service off, all lamps off. */
@@ -938,8 +967,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** A turn started by us (wheel button, listening on after a reply): the status screen goes up too. */
-    private fun listenWithStatus(mode: VoiceMode) {
-        playWhenFound(listenTurn(mode))
+    private fun listenWithStatus(mode: VoiceMode, quick: Boolean = false) {
+        playWhenFound(listenTurn(mode, quick))
         // In a chat room the grid stays on screen; no status item needed.
         if (roomMode) return
         player.setMediaItems(listOf(statusItem("Słucham… mów teraz", modeLabel(mode), Phase.LISTEN)))
@@ -958,7 +987,10 @@ class PlaybackService : MediaLibraryService() {
             session.setCustomLayout(customLayout())
             val id = mediaItem?.mediaId ?: return
             when {
-                id.startsWith(CHAT_PREFIX) || id.startsWith(REPLY_PREFIX) -> setPhase(Phase.SPEAK)
+                id.startsWith(CHAT_PREFIX) || id.startsWith(REPLY_PREFIX) -> {
+                    setPhase(Phase.SPEAK)
+                    if (id.startsWith(CHAT_PREFIX)) startBargeIn()
+                }
                 // A book started (tapped, or the interrupted one came back): any conversation is over.
                 !isTransient(id) && !voiceTurnActive && (MicService.running || chatPhase != Phase.IDLE) -> endConversation()
             }
@@ -1176,7 +1208,7 @@ class PlaybackService : MediaLibraryService() {
      * One spoken turn in the car: beep, listen in Polish, then [respond].
      * The returned future yields what to play (the spoken AI reply, then possibly the chosen item).
      */
-    private fun listenTurn(mode: VoiceMode): ListenableFuture<MutableList<MediaItem>> {
+    private fun listenTurn(mode: VoiceMode, quick: Boolean = false): ListenableFuture<MutableList<MediaItem>> {
         pendingVoice?.set(mutableListOf())
         val future = SettableFuture.create<MutableList<MediaItem>>()
         pendingVoice = future
@@ -1203,9 +1235,10 @@ class PlaybackService : MediaLibraryService() {
                 return@launch
             }
             // Rising "ding" (car speakers too) and a buzz on the phone: listening now.
-            VoiceFeedback.play(VoiceFeedback.Sound.LISTEN)
+            // Barge-in (quick): the driver is already talking, so no ding over their words.
+            if (!quick) VoiceFeedback.play(VoiceFeedback.Sound.LISTEN)
             VoiceFeedback.vibrate(this@PlaybackService, twice = false)
-            delay(400)
+            delay(if (quick) 50 else 400)
             voice.start()
         }
         return future

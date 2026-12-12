@@ -706,6 +706,7 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
     var aheadHours by remember { mutableStateOf(Settings.aheadHours) }
     var wifiOnly by remember { mutableStateOf(Settings.wifiOnly) }
     var cacheLimitGb by remember { mutableStateOf(Settings.cacheLimitGb) }
+    var bargeIn by remember { mutableStateOf(Settings.bargeIn) }
     var usedMb by remember { mutableStateOf(MediaCache.totalBytes() / 1_000_000) }
     // Cancel restores the theme that was on when the dialog opened (it is previewed live).
     val cancel = {
@@ -848,6 +849,17 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Przerywanie głosem (eksperyment)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "W czacie zacznij mówić, gdy AI odpowiada – przerwie i posłucha.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LektorColors.TextDim,
+                        )
+                    }
+                    Switch(checked = bargeIn, onCheckedChange = { bargeIn = it })
+                }
             }
         },
         confirmButton = {
@@ -862,6 +874,7 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit) {
                 Settings.aheadHours = aheadHours
                 Settings.wifiOnly = wifiOnly
                 Settings.cacheLimitGb = cacheLimitGb
+                Settings.bargeIn = bargeIn
                 onSave()
             }) { Text("Zapisz") }
         },
