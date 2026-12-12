@@ -518,8 +518,8 @@ class PlaybackService : MediaLibraryService() {
                 ROOT -> listOf(
                     folder(MY_LIST, getString(R.string.tab_my_list), AutoHints.GRID),
                     folder(RESULTS, getString(R.string.tab_results)),
-                    folder(CHAT, getString(R.string.tab_chat), AutoHints.GRID),
                     folder(OWN_BOOKS, getString(R.string.tab_own_books)),
+                    folder(CHAT, getString(R.string.tab_chat), AutoHints.GRID),
                 )
                 OWN_BOOKS -> ownBookItems()
                 MY_LIST -> listOf(myListTalkItem(), playlistsTile(), bookmarksTile()) + myListItems()

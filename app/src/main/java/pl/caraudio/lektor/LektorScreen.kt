@@ -1158,8 +1158,8 @@ private fun TabbedPage(
                 listOf(
                     Triple(Tab.MY_LIST, Icons.Rounded.Bookmarks, myCount),
                     Triple(Tab.RESULTS, Icons.Rounded.Search, resultCount),
-                    Triple(Tab.CHAT, Icons.Rounded.Forum, chatCount),
                     Triple(Tab.BOOKS, Icons.Rounded.AutoStories, booksCount),
+                    Triple(Tab.CHAT, Icons.Rounded.Forum, chatCount),
                 ).forEach { (mode, icon, _) ->
                     val selected = mode == tab
                     val textColor = if (selected) mode.color else mode.color.copy(alpha = 0.65f)
