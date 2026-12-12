@@ -96,6 +96,16 @@ object Settings {
         get() = prefs.getString("book_voice", null) ?: "pl_PL-bass-high"
         set(value) = prefs.edit().putString("book_voice", value).apply()
 
+    /** Voice of the phone's TTS engine for the "Systemowy" reader (null: the engine's default). */
+    var systemVoiceName: String?
+        get() = prefs.getString("system_voice_name", null)
+        set(value) = prefs.edit().putString("system_voice_name", value).apply()
+
+    /** Speaking rate of the "Systemowy" reader (1.0 = the engine's normal pace). */
+    var systemVoiceRate: Float
+        get() = prefs.getFloat("system_voice_rate", 1.0f)
+        set(value) = prefs.edit().putFloat("system_voice_rate", value).apply()
+
     var lightTheme: Boolean
         get() = prefs.getBoolean("light_theme", false)
         set(value) = prefs.edit().putBoolean("light_theme", value).apply()

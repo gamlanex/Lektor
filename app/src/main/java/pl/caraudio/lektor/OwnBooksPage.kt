@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +62,8 @@ import pl.caraudio.lektor.books.BookAudio
 import pl.caraudio.lektor.books.BookParser
 import pl.caraudio.lektor.books.OwnBooks
 import pl.caraudio.lektor.books.OwnChapter
+import pl.caraudio.lektor.books.SystemVoice
+import pl.caraudio.lektor.books.SystemVoicePreview
 import pl.caraudio.lektor.books.VoiceStore
 
 /**
@@ -413,7 +417,13 @@ private fun clock(ms: Long): String {
 
 /** Settings: which Piper voice reads own books; a voice not on the phone offers its download. */
 @Composable
-fun BookVoicePicker(selected: String, onSelect: (String) -> Unit) {
+fun BookVoicePicker(
+    selected: String,
+    onSelect: (String) -> Unit,
+    systemVoice: String?,
+    systemRate: Float,
+    onSystem: (String?, Float) -> Unit,
+) {
     val context = LocalContext.current
     val states by VoiceStore.states.collectAsStateWithLifecycle()
     Column {
@@ -441,6 +451,69 @@ fun BookVoicePicker(selected: String, onSelect: (String) -> Unit) {
                     }
                 }
             }
+            if (v.id == SystemVoice.ID && selected == SystemVoice.ID) {
+                SystemVoiceOptions(systemVoice, systemRate, onSystem)
+            }
         }
     }
 }
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** Under "Systemowy": which of the engine's Polish voices (each with a sample to hear) and how fast. */
+@Composable
+private fun SystemVoiceOptions(voice: String?, rate: Float, onChange: (String?, Float) -> Unit) {
+    val context = LocalContext.current
+    var preview by remember { mutableStateOf<SystemVoicePreview?>(null) }
+    var voices by remember { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            val p = SystemVoicePreview(context)
+            voices = p.polishVoices()
+            preview = p
+        }
+    }
+    DisposableEffect(Unit) { onDispose { preview?.close() } }
+
+    Column(Modifier.padding(start = 40.dp)) {
+        when {
+            voices == null -> Text("Sprawdzam głosy w telefonie…", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+            voices!!.isEmpty() -> Text("Brak polskich głosów offline w telefonie", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+            else -> {
+                Text("Głos (posłuchaj ▶, Android nie podaje, który jest męski)", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+                (listOf<String?>(null) + voices!!).forEachIndexed { i, name ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        androidx.compose.material3.RadioButton(selected = voice == name, onClick = { onChange(name, rate) })
+                        Text(
+                            if (name == null) "Domyślny" else "Głos $i",
+                            modifier = Modifier.weight(1f),
+                            color = LektorColors.Text,
+                        )
+                        if (name != null) {
+                            Text(voiceCode(name), color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+                        }
+                        IconButton(onClick = { preview?.say(name, rate) }) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Posłuchaj", tint = LektorColors.Books)
+                        }
+                    }
+                }
+            }
+        }
+        Text("Tempo", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0.8f to "wolno", 0.9f to "wolniej", 1.0f to "normalnie", 1.1f to "szybciej").forEach { (r, label) ->
+                androidx.compose.material3.FilterChip(
+                    selected = rate == r,
+                    onClick = {
+                        onChange(voice, r)
+                        preview?.say(voice, r)
+                    },
+                    label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+                )
+            }
+        }
+    }
+}
+
+/** "pl-pl-x-bmg-local" -> "bmg". */
+private fun voiceCode(name: String): String =
+    name.split("-").let { parts -> parts.getOrNull(parts.indexOf("x") + 1)?.takeIf { parts.contains("x") } ?: name }

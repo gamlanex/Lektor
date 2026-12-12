@@ -390,13 +390,22 @@ fun LektorScreen(controller: MediaController?) {
                 aiOn = Settings.hasApiKey
                 showSettings = false
             },
-            onBookVoice = { id ->
+            onBookVoice = { id, systemVoice, systemRate ->
                 // The service switches (and keeps the place of a book playing now).
                 val c = currentController
                 if (c != null) {
-                    c.sendCustomCommand(PlaybackService.CMD_BOOK_VOICE, Bundle().apply { putString(PlaybackService.EXTRA_VOICE, id) })
+                    c.sendCustomCommand(
+                        PlaybackService.CMD_BOOK_VOICE,
+                        Bundle().apply {
+                            putString(PlaybackService.EXTRA_VOICE, id)
+                            putString(PlaybackService.EXTRA_SYSTEM_VOICE, systemVoice ?: "")
+                            putFloat(PlaybackService.EXTRA_SYSTEM_RATE, systemRate)
+                        },
+                    )
                 } else {
                     Settings.bookVoice = id
+                    Settings.systemVoiceName = systemVoice
+                    Settings.systemVoiceRate = systemRate
                 }
             },
         )
@@ -726,8 +735,10 @@ fun LektorScreen(controller: MediaController?) {
 /** AI provider, API keys and OpenAI model. Keys are stored only on this phone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit, onBookVoice: (String) -> Unit) {
+private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit, onBookVoice: (String, String?, Float) -> Unit) {
     var bookVoice by remember { mutableStateOf(Settings.bookVoice) }
+    var systemVoice by remember { mutableStateOf(Settings.systemVoiceName) }
+    var systemRate by remember { mutableStateOf(Settings.systemVoiceRate) }
     var provider by remember { mutableStateOf(Settings.provider) }
     var openAiKey by remember { mutableStateOf(Settings.openAiKey) }
     var anthropicKey by remember { mutableStateOf(Settings.anthropicKey) }
@@ -894,7 +905,13 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit, onBookVoic
                     Switch(checked = bargeIn, onCheckedChange = { bargeIn = it })
                 }
                 Spacer(Modifier.height(12.dp))
-                BookVoicePicker(selected = bookVoice, onSelect = { bookVoice = it })
+                BookVoicePicker(
+                    selected = bookVoice,
+                    onSelect = { bookVoice = it },
+                    systemVoice = systemVoice,
+                    systemRate = systemRate,
+                    onSystem = { v, r -> systemVoice = v; systemRate = r },
+                )
             }
         },
         confirmButton = {
@@ -910,7 +927,9 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit, onBookVoic
                 Settings.wifiOnly = wifiOnly
                 Settings.cacheLimitGb = cacheLimitGb
                 Settings.bargeIn = bargeIn
-                if (bookVoice != Settings.bookVoice) onBookVoice(bookVoice)
+                if (bookVoice != Settings.bookVoice || systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate) {
+                    onBookVoice(bookVoice, systemVoice, systemRate)
+                }
                 onSave()
             }) { Text("Zapisz") }
         },

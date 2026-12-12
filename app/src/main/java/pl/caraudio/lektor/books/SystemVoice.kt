@@ -3,6 +3,7 @@ package pl.caraudio.lektor.books
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import pl.caraudio.lektor.Settings
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -19,7 +20,8 @@ import java.util.concurrent.TimeUnit
  */
 class SystemVoice(context: Context) : ReadingVoice {
 
-    override val name: String = ID
+    /** Includes the chosen engine voice and pace: each has its own timing (and timing file). */
+    override val name: String = key()
 
     private val dir = File(context.cacheDir, "system_tts").apply { mkdirs() }
     private val pending = ConcurrentHashMap<String, CountDownLatch>()
@@ -45,6 +47,7 @@ class SystemVoice(context: Context) : ReadingVoice {
             tts.shutdown()
             throw IOException("Systemowy lektor nie ma polskiego głosu")
         }
+        applyChoice(tts, Settings.systemVoiceName, Settings.systemVoiceRate)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String) = Unit
             override fun onDone(utteranceId: String) {
@@ -101,6 +104,17 @@ class SystemVoice(context: Context) : ReadingVoice {
 
     companion object {
         const val ID = "system"
+
+        /** Name of the system reader as now chosen in Settings (voice + pace). */
+        fun key(): String {
+            val voice = Settings.systemVoiceName?.replace(Regex("[^A-Za-z0-9]"), "_") ?: "default"
+            return "$ID-$voice-${Math.round(Settings.systemVoiceRate * 100)}"
+        }
+
+        fun applyChoice(tts: TextToSpeech, voiceName: String?, rate: Float) {
+            voiceName?.let { n -> runCatching { tts.voices?.firstOrNull { it.name == n } }.getOrNull()?.let { tts.voice = it } }
+            tts.setSpeechRate(rate)
+        }
 
         /** PCM WAV (16-bit or float, any channels) -> mono floats and the sample rate. */
         fun readWav(bytes: ByteArray): Pair<Int, FloatArray> {

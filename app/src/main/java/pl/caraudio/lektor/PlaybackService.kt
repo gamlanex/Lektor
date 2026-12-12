@@ -92,6 +92,9 @@ class PlaybackService : MediaLibraryService() {
         const val ACTION_BOOK_VOICE = "pl.caraudio.lektor.BOOK_VOICE"
         val CMD_BOOK_VOICE = SessionCommand(ACTION_BOOK_VOICE, Bundle.EMPTY)
         const val EXTRA_VOICE = "voice"
+        /** With [ACTION_BOOK_VOICE]: engine voice ("" = default) and pace of the system reader. */
+        const val EXTRA_SYSTEM_VOICE = "system_voice"
+        const val EXTRA_SYSTEM_RATE = "system_rate"
 
         /** Short phrases that end a chat conversation. */
         private val CHAT_END = Regex("^\\s*((ok|okej|okay|dobra|dobrze|super|no)[,.!]?\\s+)?(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
@@ -453,7 +456,11 @@ class PlaybackService : MediaLibraryService() {
             when (customCommand.customAction) {
                 ACTION_PLAY_BOOKMARK -> args.getString(EXTRA_ID)?.let { id -> playFrom(id, args.getLong(EXTRA_POSITION)) }
                 ACTION_CHAT_MODEL -> switchChatModel()
-                ACTION_BOOK_VOICE -> args.getString(EXTRA_VOICE)?.let { v -> scope.launch { switchBookVoice(v) } }
+                ACTION_BOOK_VOICE -> args.getString(EXTRA_VOICE)?.let { v ->
+                    val systemVoice = if (args.containsKey(EXTRA_SYSTEM_VOICE)) args.getString(EXTRA_SYSTEM_VOICE)?.ifEmpty { null } else Settings.systemVoiceName
+                    val systemRate = args.getFloat(EXTRA_SYSTEM_RATE, Settings.systemVoiceRate)
+                    scope.launch { switchBookVoice(v, systemVoice, systemRate) }
+                }
                 // During a conversation the mic button continues it (interrupting the answer); otherwise a search.
                 ACTION_TALK -> requestListen(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT, "Mic button")
                 ACTION_MIC_TEST -> playWhenFound(record())
@@ -2105,14 +2112,19 @@ class PlaybackService : MediaLibraryService() {
      * Reading voice for own books (Settings or "głos kobiecy"). The place is kept by sentence, since
      * the voices speak at different paces; a book playing right now goes on in the new voice.
      */
-    private suspend fun switchBookVoice(voiceId: String): String {
+    private suspend fun switchBookVoice(
+        voiceId: String,
+        systemVoice: String? = Settings.systemVoiceName,
+        systemRate: Float = Settings.systemVoiceRate,
+    ): String {
         val voice = VoiceStore.voice(voiceId)
         if (!VoiceStore.isReady(voice.id)) {
             if (Offline.onMeteredNetwork(this)) return "Głos ${voice.spoken} trzeba najpierw pobrać w ustawieniach, najlepiej przez Wi-Fi."
             VoiceStore.download(this, voice.id)
             return "Pobieram głos ${voice.spoken}, to potrwa chwilę. Potem przełącz jeszcze raz."
         }
-        if (Settings.bookVoice == voice.id) return "Już czyta głos ${voice.spoken}."
+        val systemChanged = systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate
+        if (Settings.bookVoice == voice.id && !(voice.id == SystemVoice.ID && systemChanged)) return "Już czyta głos ${voice.spoken}."
         val playingOwn = player.currentMediaItem?.mediaId?.takeIf { OwnBooks.isOwn(it) }
         val ownId = playingOwn ?: previousId?.takeIf { OwnBooks.isOwn(it) }
         val oldPosition = if (playingOwn != null) player.currentPosition else ownId?.let { Positions.get(it) } ?: 0L
@@ -2128,6 +2140,8 @@ class PlaybackService : MediaLibraryService() {
                 runCatching { m to BookAudio.sentenceAtMs(OwnBooks.bookId(m.bookId), m.positionMs) }.getOrNull()
             }
             Settings.bookVoice = voice.id
+            Settings.systemVoiceName = systemVoice
+            Settings.systemVoiceRate = systemRate
             BookAudio.release()
             Bookmarks.move(
                 markSentences.mapNotNull { (m, i) ->
@@ -2137,7 +2151,7 @@ class PlaybackService : MediaLibraryService() {
             if (ownId == null || index == null) null
             else runCatching { BookAudio.startMsOfSentence(OwnBooks.bookId(ownId), index) }.getOrNull()
         }
-        Diag.log("Book voice: ${voice.id} (${ownId ?: "no own book"} ${oldPosition / 1000}s -> ${newPosition?.div(1000)}s)")
+        Diag.log("Book voice: ${if (voice.id == SystemVoice.ID) SystemVoice.key() else voice.id} (${ownId ?: "no own book"} ${oldPosition / 1000}s -> ${newPosition?.div(1000)}s)")
         if (ownId != null && newPosition != null) {
             Positions.save(ownId, newPosition, 0)
             lastSeekAt = System.currentTimeMillis()

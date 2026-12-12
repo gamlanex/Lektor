@@ -41,7 +41,8 @@ object BookAudio {
     @Synchronized
     private fun voice(): ReadingVoice {
         val wanted = VoiceStore.current.id
-        voice?.let { if (it.name == wanted) return it }
+        val key = if (wanted == SystemVoice.ID) SystemVoice.key() else wanted
+        voice?.let { if (it.name == key) return it }
         // Another voice was chosen: its timing differs, so the timelines start over too.
         release()
         if (wanted == SystemVoice.ID) return SystemVoice(appContext).also { voice = it }
