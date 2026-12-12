@@ -11,8 +11,8 @@ import kotlin.math.sqrt
 
 /**
  * Experiment: notices the driver starting to talk while an AI answer is read out, so the answer can
- * be cut off. Mic with the platform echo canceller; the answer's own echo sets a slowly falling
- * "peak echo" baseline, and a clearly louder, sustained sound counts as speech.
+ * be cut off. Mic with the platform echo canceller; the loudest echo of the answer's first half second sets a fixed
+ * threshold, and a clearly louder, sustained sound counts as speech.
  *
  * Levels are logged to diag.log so the thresholds can be tuned on a real phone / car.
  */
@@ -72,6 +72,7 @@ class BargeIn(private val onSpeech: () -> Unit) {
         var baseline = 0.0
         var loud = 0
         var peak = 0.0
+        var maxLoud = 0
         var lastLog = System.currentTimeMillis()
         try {
             record.startRecording()
@@ -90,19 +91,21 @@ class BargeIn(private val onSpeech: () -> Unit) {
                     baseline = max(baseline, rms)
                     continue
                 }
+                // Fixed for the whole answer: adapting it let the driver's own voice raise it out of reach
+                // (first test: voice peaks 2500-4900 never beat a threshold that had climbed with them).
                 val threshold = max(MIN_LEVEL, baseline * RATIO)
                 if (rms > threshold) {
                     loud++
+                    maxLoud = max(maxLoud, loud)
                 } else {
-                    loud = max(0, loud - 2)
-                    // Peak follower of the echo: rises at once, falls slowly.
-                    baseline = max(baseline * 0.997, rms)
+                    loud = max(0, loud - 1)
                 }
 
                 val now = System.currentTimeMillis()
                 if (now - lastLog > 2_000) {
-                    Diag.log("Barge-in: level peak=${peak.toInt()} echo=${baseline.toInt()} threshold=${threshold.toInt()}")
+                    Diag.log("Barge-in: level peak=${peak.toInt()} echo=${baseline.toInt()} threshold=${threshold.toInt()} loud=$maxLoud/$TRIGGER_FRAMES")
                     peak = 0.0
+                    maxLoud = 0
                     lastLog = now
                 }
                 if (loud >= TRIGGER_FRAMES) {
@@ -125,8 +128,8 @@ class BargeIn(private val onSpeech: () -> Unit) {
     private companion object {
         const val RATE = 16_000
         const val WARMUP_FRAMES = 25 // 0.5 s
-        const val TRIGGER_FRAMES = 12 // ~0.25 s of speech (net)
-        const val RATIO = 2.5 // ~8 dB above the echo
-        const val MIN_LEVEL = 700.0
+        const val TRIGGER_FRAMES = 10 // ~0.2 s of speech (net)
+        const val RATIO = 2.0 // ~6 dB above the loudest echo at the start
+        const val MIN_LEVEL = 1200.0
     }
 }
