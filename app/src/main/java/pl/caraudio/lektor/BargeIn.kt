@@ -128,8 +128,8 @@ class BargeIn(private val onSpeech: () -> Unit) {
     private companion object {
         const val RATE = 16_000
         const val WARMUP_FRAMES = 25 // 0.5 s
-        const val TRIGGER_FRAMES = 10 // ~0.2 s of speech (net)
+        const val TRIGGER_FRAMES = 6 // ~0.12 s of speech (net); test 2: voice reached 7 of 10
         const val RATIO = 2.0 // ~6 dB above the loudest echo at the start
-        const val MIN_LEVEL = 1200.0
+        const val MIN_LEVEL = 900.0 // test 2: echo peaks ~300-800, voice ~1500-1900
     }
 }
