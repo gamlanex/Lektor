@@ -4,7 +4,6 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
-import java.io.Closeable
 import java.io.File
 
 /**
@@ -14,15 +13,20 @@ import java.io.File
  * Thread count is fixed per engine instance, so a change (burst after a start or jump, then back to
  * the cool setting) reloads the model: ~0.6 s for pl_PL-bass-high, done rarely.
  */
-class PiperVoice(private val dir: File) : Closeable {
+class PiperVoice(private val dir: File) : ReadingVoice {
 
     private var tts: OfflineTts? = null
     private var threads = 0
 
-    val name: String get() = dir.name
+    override val name: String get() = dir.name
+
+    override fun asSynth(): Synth = object : Synth {
+        override val sampleRate: Int get() = this@PiperVoice.sampleRate
+        override fun generate(text: String, threads: Int) = this@PiperVoice.generate(text, threads)
+    }
 
     @get:Synchronized
-    val sampleRate: Int
+    override val sampleRate: Int
         get() = engine(threads.takeIf { it > 0 } ?: NORMAL_THREADS).sampleRate()
 
     /** Float samples (-1..1) for [text]; empty for text the voice cannot say. */

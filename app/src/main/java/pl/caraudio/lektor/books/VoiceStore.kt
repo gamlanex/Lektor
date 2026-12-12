@@ -38,6 +38,8 @@ object VoiceStore {
     val VOICES = listOf(
         Voice("pl_PL-bass-high", "Męski (Bass)", "męski", 110),
         Voice("pl_PL-gosia-medium", "Kobiecy (Gosia)", "kobiecy", 64),
+        // The phone's own TTS (nothing to download): a backup for words Piper says oddly.
+        Voice(SystemVoice.ID, "Systemowy (Android)", "systemowy", 0),
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -60,14 +62,15 @@ object VoiceStore {
     fun refresh(context: Context) {
         VOICES.forEach { v ->
             if (state(v.id) !is State.Downloading) {
-                set(v.id, if (PiperVoice.isInstalled(dir(context, v.id))) State.Ready else State.Missing)
+                val ready = v.id == SystemVoice.ID || PiperVoice.isInstalled(dir(context, v.id))
+                set(v.id, if (ready) State.Ready else State.Missing)
             }
         }
     }
 
     fun download(context: Context, id: String = current.id) {
         val s = state(id)
-        if (s is State.Downloading || s is State.Ready) return
+        if (s is State.Downloading || s is State.Ready || id == SystemVoice.ID) return
         val app = context.applicationContext
         val voice = voice(id)
         set(id, State.Downloading(0f))

@@ -19,7 +19,7 @@ object BookAudio {
     private const val STREAM_AHEAD_MS = 30_000L
 
     private lateinit var appContext: Context
-    private var voice: PiperVoice? = null
+    private var voice: ReadingVoice? = null
 
     /** Position (ms) of the own book now playing, published by PlaybackService; -1 = unknown. */
     @Volatile
@@ -39,11 +39,12 @@ object BookAudio {
     }
 
     @Synchronized
-    private fun voice(): PiperVoice {
+    private fun voice(): ReadingVoice {
         val wanted = VoiceStore.current.id
         voice?.let { if (it.name == wanted) return it }
         // Another voice was chosen: its timing differs, so the timelines start over too.
         release()
+        if (wanted == SystemVoice.ID) return SystemVoice(appContext).also { voice = it }
         val dir = VoiceStore.dir(appContext, wanted)
         if (!PiperVoice.isInstalled(dir)) throw java.io.IOException("Głos lektora nie jest pobrany")
         return PiperVoice(dir).also { voice = it }

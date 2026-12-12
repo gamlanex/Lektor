@@ -33,11 +33,14 @@ object VoiceCommands {
     /** "przypomnij", "co było" (question == null) or "kim jest Morstan?" about the current book. */
     data class Recap(val question: String?) : Command
 
-    /** "głos kobiecy", "zmień lektora na męskiego", "zmień głos" (female == null: the other one). */
-    data class BookVoice(val female: Boolean?) : Command
+    /** "głos kobiecy", "lektor męski", "głos systemowy", "zmień głos" (kind == null: the next one). */
+    data class BookVoice(val kind: VoiceKind?) : Command
+
+    enum class VoiceKind { FEMALE, MALE, SYSTEM }
 
     private val FEMALE_WORDS = listOf("kobiec", "damsk", "kobiet", "gosi", "żeńsk", "lektork")
     private val MALE_WORDS = listOf("męsk", "mężczyzn", "bass", "basow", "facet")
+    private val SYSTEM_WORDS = listOf("systemow", "google", "android", "zapasow", "telefon")
 
     private val RECAP_PHRASES = listOf("przypomnij", "co było", "co się działo", "o czym była", "o czym jest", "streść", "streszcz")
     private val QUESTION_STARTS = listOf("kim jest", "kim był", "kim była", "kto to", "kto jest", "gdzie oni", "gdzie jest", "dlaczego")
@@ -93,9 +96,11 @@ object VoiceCommands {
         if (words.any { it.startsWith("głos") || it.startsWith("lektor") }) {
             val female = words.any { w -> FEMALE_WORDS.any { w.startsWith(it) } }
             val male = words.any { w -> MALE_WORDS.any { w.startsWith(it) } }
+            val system = words.any { w -> SYSTEM_WORDS.any { w.startsWith(it) } }
             when {
-                female && !male -> return BookVoice(true)
-                male && !female -> return BookVoice(false)
+                system -> return BookVoice(VoiceKind.SYSTEM)
+                female && !male -> return BookVoice(VoiceKind.FEMALE)
+                male && !female -> return BookVoice(VoiceKind.MALE)
                 words.size <= 3 && (text.startsWith("zmień") || text.startsWith("inny") || text.startsWith("przełącz")) ->
                     return BookVoice(null)
             }

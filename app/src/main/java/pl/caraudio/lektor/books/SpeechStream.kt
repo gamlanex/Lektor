@@ -8,15 +8,18 @@ import kotlin.concurrent.thread
 import kotlin.math.max
 import kotlin.math.min
 
-/** What turns text into audio: [PiperVoice] on the phone, a fake in unit tests. */
+/** What turns text into audio: [PiperVoice] or [SystemVoice] on the phone, a fake in unit tests. */
 interface Synth {
     val sampleRate: Int
     fun generate(text: String, threads: Int): FloatArray
 }
 
-fun PiperVoice.asSynth(): Synth = object : Synth {
-    override val sampleRate: Int get() = this@asSynth.sampleRate
-    override fun generate(text: String, threads: Int) = this@asSynth.generate(text, threads)
+/** A reading voice for own books, loaded once and released when another one is chosen. */
+interface ReadingVoice : Closeable {
+    /** Id as in VoiceStore.VOICES (also names its per-voice timing file). */
+    val name: String
+    val sampleRate: Int
+    fun asSynth(): Synth
 }
 
 /**

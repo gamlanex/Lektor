@@ -23,6 +23,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import pl.caraudio.lektor.books.BookAudio
 import pl.caraudio.lektor.books.OwnBooks
 import pl.caraudio.lektor.books.RoutingDataSource
+import pl.caraudio.lektor.books.SystemVoice
 import pl.caraudio.lektor.books.VoiceStore
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -1589,10 +1590,16 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             is VoiceCommands.BookVoice -> {
-                val target = when (command.female) {
-                    true -> VoiceStore.VOICES.last()
-                    false -> VoiceStore.VOICES.first()
-                    null -> VoiceStore.VOICES.first { it.id != Settings.bookVoice }
+                val target = when (command.kind) {
+                    VoiceCommands.VoiceKind.MALE -> VoiceStore.voice("pl_PL-bass-high")
+                    VoiceCommands.VoiceKind.FEMALE -> VoiceStore.voice("pl_PL-gosia-medium")
+                    VoiceCommands.VoiceKind.SYSTEM -> VoiceStore.voice(SystemVoice.ID)
+                    // "zmień głos": the next voice on the list that is on the phone.
+                    null -> {
+                        val ready = VoiceStore.VOICES.filter { VoiceStore.isReady(it.id) }
+                        val at = ready.indexOfFirst { it.id == Settings.bookVoice }
+                        ready.getOrElse((at + 1) % ready.size.coerceAtLeast(1)) { VoiceStore.current }
+                    }
                 }
                 if (previousId == null) previousId = currentNonTransientId()
                 val msg = switchBookVoice(target.id)

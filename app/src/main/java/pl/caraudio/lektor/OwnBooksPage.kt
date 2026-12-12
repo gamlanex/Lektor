@@ -419,7 +419,7 @@ fun BookVoicePicker(selected: String, onSelect: (String) -> Unit) {
     Column {
         Text("Głos lektora (Książki)", style = MaterialTheme.typography.bodyMedium)
         Text(
-            "Można też powiedzieć: „głos kobiecy”, „głos męski”.",
+            "Można też powiedzieć: „głos kobiecy”, „głos męski”, „głos systemowy”.",
             style = MaterialTheme.typography.bodySmall,
             color = LektorColors.TextDim,
         )
