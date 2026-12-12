@@ -79,7 +79,7 @@ class PlaybackService : MediaLibraryService() {
         val CMD_CHAT_MODEL = SessionCommand(ACTION_CHAT_MODEL, Bundle.EMPTY)
 
         /** Short phrases that end a chat conversation. */
-        private val CHAT_END = Regex("^\\s*(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
+        private val CHAT_END = Regex("^\\s*((ok|okej|okay|dobra|dobrze|super|no)[,.!]?\\s+)?(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
 
         /** Session extra with the voice phase (IDLE / LISTEN / THINK / SPEAK), read by the phone UI. */
         /** Car player buttons: jump back / forward by 5 or 15 minutes (one action each, Android Auto keys them by action). */

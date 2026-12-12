@@ -93,7 +93,7 @@ class BargeIn(private val onSpeech: () -> Unit) {
                 }
                 // Fixed for the whole answer: adapting it let the driver's own voice raise it out of reach
                 // (first test: voice peaks 2500-4900 never beat a threshold that had climbed with them).
-                val threshold = max(MIN_LEVEL, baseline * RATIO)
+                val threshold = (baseline * RATIO).coerceIn(MIN_LEVEL, MAX_LEVEL)
                 if (rms > threshold) {
                     loud++
                     maxLoud = max(maxLoud, loud)
@@ -130,6 +130,8 @@ class BargeIn(private val onSpeech: () -> Unit) {
         const val WARMUP_FRAMES = 25 // 0.5 s
         const val TRIGGER_FRAMES = 6 // ~0.12 s of speech (net); test 2: voice reached 7 of 10
         const val RATIO = 2.0 // ~6 dB above the loudest echo at the start
+        // Test 3: a loud start once set 2464, out of reach of normal speech (~1000-1900).
+        const val MAX_LEVEL = 1400.0
         const val MIN_LEVEL = 900.0 // test 2: echo peaks ~300-800, voice ~1500-1900
     }
 }
