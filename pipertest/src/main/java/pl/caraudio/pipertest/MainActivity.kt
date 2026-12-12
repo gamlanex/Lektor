@@ -56,17 +56,18 @@ class MainActivity : Activity() {
         log("Piper test, ${android.os.Build.MODEL}, ${Runtime.getRuntime().availableProcessors()} cores")
         log("Text: ${TEXT.length} chars, ${sentences().size} sentences")
         if (voices.isEmpty()) log("No voices in $voicesDir")
-        for (voice in voices) {
-            runCatching { testVoice(voice, root) }.onFailure { log("${voice.name}: FAILED ${it}") }
+        val threads = intent.getIntExtra("threads", 0).takeIf { it > 0 }?.let { listOf(it) } ?: listOf(THREADS)
+        for (voice in voices) for (n in threads) {
+            runCatching { testVoice(voice, root, n) }.onFailure { log("${voice.name}: FAILED ${it}") }
         }
         log("DONE")
         File(root, "report.txt").writeText(report.toString())
     }
 
-    private fun testVoice(dir: File, root: File) {
+    private fun testVoice(dir: File, root: File, threads: Int) {
         val model = dir.listFiles()!!.first { it.name.endsWith(".onnx") }
         log("")
-        log("== ${dir.name} (${model.length() / 1_000_000} MB)")
+        log("== ${dir.name} (${model.length() / 1_000_000} MB), $threads threads")
         val tempBefore = batteryTemp()
 
         var start = System.nanoTime()
@@ -77,7 +78,7 @@ class MainActivity : Activity() {
                     tokens = File(dir, "tokens.txt").absolutePath,
                     dataDir = File(dir, "espeak-ng-data").absolutePath,
                 ),
-                numThreads = THREADS,
+                numThreads = threads,
                 debug = false,
                 provider = "cpu",
             ),
