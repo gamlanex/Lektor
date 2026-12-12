@@ -37,6 +37,7 @@ object LektorColors {
     val Search get() = Accent
     val Chat get() = pick(0xFF7FA8FF, 0xFF3366D6)
     val MyList get() = pick(0xFF4ADE80, 0xFF1E9E4F)
+    val Books get() = pick(0xFFE38BFF, 0xFF9B3FC4)
 
     /** Progress bars: green = listened, yellow just ahead of it = ready without coverage (buffered / downloaded). */
     val Listened get() = MyList

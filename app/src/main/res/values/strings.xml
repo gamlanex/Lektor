@@ -5,6 +5,7 @@
     <string name="tab_playlists">Playlisty</string>
     <string name="tab_results">Szukaj</string>
     <string name="tab_chat">Czat</string>
+    <string name="tab_own_books">Książki</string>
     <string name="action_talk">Szukaj głosem</string>
     <string name="action_save">Zapisz na stałe</string>
     <string name="mic_channel">Nagrywanie</string>

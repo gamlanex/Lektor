@@ -12,3 +12,8 @@ backup/
 tools/dhu_cmd.txt
 tools/dhu_out.txt
 tools/*.png
+
+# Piper test: engine AAR is downloaded, not committed
+pipertest/libs/
+DOCUMENTS/piper_probki/
+app/libs/

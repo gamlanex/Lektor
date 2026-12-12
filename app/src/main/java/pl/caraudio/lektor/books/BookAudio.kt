@@ -1,0 +1,151 @@
+package pl.caraudio.lektor.books
+
+import android.content.Context
+import android.util.Log
+import java.io.File
+
+/**
+ * Live reading of own books for the player: one loaded voice, and per book its sentences, timeline
+ * and the current [SpeechStream]. A read inside what the current stream made (or is about to make)
+ * reuses it; a jump elsewhere starts a new stream at the sentence for that place.
+ */
+object BookAudio {
+    private const val TAG = "Lektor"
+
+    /** A read up to this far past what the stream made waits for it instead of starting anew. */
+    private const val REUSE_AHEAD_MS = 20_000L
+
+    /** Generation runs at most this far ahead of what the player asked for (the player is throttled too). */
+    private const val STREAM_AHEAD_MS = 30_000L
+
+    private lateinit var appContext: Context
+    private var voice: ReadingVoice? = null
+
+    /** Position (ms) of the own book now playing, published by PlaybackService; -1 = unknown. */
+    @Volatile
+    var playheadMs: Long = -1
+    @Volatile
+    var playheadBook: String? = null
+
+    private class Session(val data: OwnBookData, val timeline: BookTimeline, val durations: File) {
+        var stream: SpeechStream? = null
+        var base = 0L
+    }
+
+    private val sessions = LinkedHashMap<String, Session>()
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    @Synchronized
+    private fun voice(): ReadingVoice {
+        val wanted = VoiceStore.current.id
+        val key = if (wanted == SystemVoice.ID) SystemVoice.key() else wanted
+        voice?.let { if (it.name == key) return it }
+        // Another voice was chosen: its timing differs, so the timelines start over too.
+        release()
+        if (wanted == SystemVoice.ID) return SystemVoice(appContext).also { voice = it }
+        val dir = VoiceStore.dir(appContext, wanted)
+        if (!PiperVoice.isInstalled(dir)) throw java.io.IOException("Głos lektora nie jest pobrany")
+        return PiperVoice(dir).also { voice = it }
+    }
+
+    fun sampleRate(): Int = voice().sampleRate
+
+    @Synchronized
+    private fun session(bookId: String): Session = voice().let { sessions.getOrPut(bookId) {
+        // One book at a time: an earlier one lets go of its stream and cache file.
+        sessions.values.forEach { it.close() }
+        sessions.clear()
+        val data = OwnBooks.load(bookId)
+        val v = voice()
+        // Each voice speaks at its own pace: real sentence lengths are kept per voice.
+        val durations = File(OwnBooks.dir(bookId), "durations-${v.name}.bin")
+        Session(data, BookTimeline.load(data, durations, v.sampleRate * 2L), durations)
+    } }
+
+    private fun Session.close() {
+        stream?.close()
+        stream = null
+        timeline.saveIfNeeded(durations, force = true)
+    }
+
+    /** Whole book's length in bytes as known now (estimate for the parts not generated yet). */
+    fun totalBytes(bookId: String): Long = session(bookId).timeline.totalBytes()
+
+    /** Stream serving byte [position] of the book, and the book byte where that stream starts. */
+    @Synchronized
+    fun streamFor(bookId: String, position: Long): Pair<SpeechStream, Long> {
+        val s = session(bookId)
+        val current = s.stream?.takeUnless { it.isClosed }
+        val bytesPerSecond = voice().sampleRate * 2L
+        if (current != null && position >= s.base) {
+            val (made, done) = current.progress
+            if (position - s.base <= made + REUSE_AHEAD_MS * bytesPerSecond / 1000 || done) return current to s.base
+        }
+        // Forgotten first: a close cut short must not leave a dead stream to be handed out again.
+        s.stream = null
+        current?.close()
+        val index = s.timeline.sentenceAt(position)
+        val base = s.timeline.startByte(index)
+        Log.i(TAG, "Own book $bookId: reading from sentence $index of ${s.timeline.size} (${base / bytesPerSecond}s)")
+        val stream = SpeechStream(
+            voice().asSynth(),
+            s.data.sentences,
+            index,
+            File(appContext.cacheDir, "own_book_$bookId.pcm"),
+            aheadMs = STREAM_AHEAD_MS,
+            onSentence = { i, bytes ->
+                s.timeline.record(i, bytes)
+                s.timeline.saveIfNeeded(s.durations)
+            },
+        )
+        s.stream = stream
+        s.base = base
+        return stream to base
+    }
+
+    /** Chapter of the sentence at [positionMs] (for "Rozdział 3" on screen). */
+    fun chapterAt(bookId: String, positionMs: Long): OwnChapter? = runCatching {
+        val s = session(bookId)
+        val index = s.timeline.sentenceAt(positionMs * voice().sampleRate * 2L / 1000)
+        s.data.chapters.lastOrNull { it.firstSentence <= index }
+    }.getOrNull()
+
+    /** Sentence playing at [positionMs] with the current voice (to keep the place when the voice changes). */
+    fun sentenceAtMs(bookId: String, positionMs: Long): Int {
+        val s = session(bookId)
+        return s.timeline.sentenceAt(positionMs * voice().sampleRate * 2L / 1000)
+    }
+
+    /** Where sentence [index] starts with the current voice. */
+    fun startMsOfSentence(bookId: String, index: Int): Long {
+        val s = session(bookId)
+        return s.timeline.startByte(index) * 1000 / (voice().sampleRate * 2L)
+    }
+
+    /** Start (ms) of each chapter on the book's timeline. */
+    fun chapterStartsMs(bookId: String): List<Pair<OwnChapter, Long>> {
+        val s = session(bookId)
+        val bytesPerSecond = voice().sampleRate * 2L
+        return s.data.chapters.map { it to s.timeline.startByte(it.firstSentence) * 1000 / bytesPerSecond }
+    }
+
+    @Synchronized
+    fun forget(bookId: String) {
+        sessions.remove(bookId)?.let {
+            it.stream?.close()
+            it.stream = null
+        }
+    }
+
+    /** Playback stopped for good (service ends): free the stream; the voice stays until then. */
+    @Synchronized
+    fun release() {
+        sessions.values.forEach { it.close() }
+        sessions.clear()
+        voice?.close()
+        voice = null
+    }
+}

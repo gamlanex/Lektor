@@ -33,6 +33,16 @@ object VoiceCommands {
     /** "przypomnij", "co było" (question == null) or "kim jest Morstan?" about the current book. */
     data class Recap(val question: String?) : Command
 
+    /** "głos kobiecy", "lektor męski", "głos systemowy", "zmień głos" (kind == null: the next one). */
+    data class BookVoice(val kind: VoiceKind?) : Command
+
+    enum class VoiceKind { FEMALE, MALE, SYSTEM }
+
+    private val FEMALE_WORDS = listOf("kobiec", "damsk", "kobiet", "gosi", "żeńsk", "lektork")
+    private val MALE_WORDS = listOf("męsk", "mężczyzn", "bass", "basow", "facet")
+    private val CHANGE_WORDS = listOf("zmień", "zmien", "przełącz", "inn", "drug", "następn", "kolejn", "nowy")
+    private val SYSTEM_WORDS = listOf("systemow", "google", "android", "zapasow", "telefon")
+
     private val RECAP_PHRASES = listOf("przypomnij", "co było", "co się działo", "o czym była", "o czym jest", "streść", "streszcz")
     private val QUESTION_STARTS = listOf("kim jest", "kim był", "kim była", "kto to", "kto jest", "gdzie oni", "gdzie jest", "dlaczego")
 
@@ -81,6 +91,20 @@ object VoiceCommands {
         val forward = text.contains("do przodu") || text.contains("przewiń") || text.contains("naprzód")
         skipMinutes(text, words)?.let { minutes ->
             if (back || forward) return Skip((if (back) -1 else 1) * minutes * 60_000L)
+        }
+
+        // Reading voice of own books: needs "głos"/"lektor" so "kobieca intuicja" still goes to the AI.
+        if (words.any { it.startsWith("głos") || it.startsWith("lektor") }) {
+            val female = words.any { w -> FEMALE_WORDS.any { w.startsWith(it) } }
+            val male = words.any { w -> MALE_WORDS.any { w.startsWith(it) } }
+            val system = words.any { w -> SYSTEM_WORDS.any { w.startsWith(it) } }
+            when {
+                system -> return BookVoice(VoiceKind.SYSTEM)
+                female && !male -> return BookVoice(VoiceKind.FEMALE)
+                male && !female -> return BookVoice(VoiceKind.MALE)
+                // "zmień głos", "drugi głos", "przełącz na inny głos", "tak, zmień lektora".
+                words.size <= 5 && words.any { w -> CHANGE_WORDS.any { w.startsWith(it) } } -> return BookVoice(null)
+            }
         }
 
         // Before the rest: "usuń wszystkie zakładki" must not become "pokaż wszystko".

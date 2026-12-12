@@ -20,6 +20,11 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import pl.caraudio.lektor.books.BookAudio
+import pl.caraudio.lektor.books.OwnBooks
+import pl.caraudio.lektor.books.RoutingDataSource
+import pl.caraudio.lektor.books.SystemVoice
+import pl.caraudio.lektor.books.VoiceStore
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -39,6 +44,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,6 +63,9 @@ class PlaybackService : MediaLibraryService() {
         const val ROOT = "root"
         const val MY_LIST = "my_list"
         const val RESULTS = "results"
+
+        /** Fourth car tab: own books ("Książki"), read by Piper. */
+        const val OWN_BOOKS = "own_books"
 
         /** Folder with one folder per playlist, reached from a tile on Moja lista (no tab of its own). */
         const val PLAYLISTS = "playlists"
@@ -77,6 +87,14 @@ class PlaybackService : MediaLibraryService() {
         /** Car chat player button: switch the chat model (basic / better); only its label changes. */
         const val ACTION_CHAT_MODEL = "pl.caraudio.lektor.CHAT_MODEL"
         val CMD_CHAT_MODEL = SessionCommand(ACTION_CHAT_MODEL, Bundle.EMPTY)
+
+        /** Settings: reading voice for own books ([EXTRA_VOICE] = VoiceStore id). */
+        const val ACTION_BOOK_VOICE = "pl.caraudio.lektor.BOOK_VOICE"
+        val CMD_BOOK_VOICE = SessionCommand(ACTION_BOOK_VOICE, Bundle.EMPTY)
+        const val EXTRA_VOICE = "voice"
+        /** With [ACTION_BOOK_VOICE]: engine voice ("" = default) and pace of the system reader. */
+        const val EXTRA_SYSTEM_VOICE = "system_voice"
+        const val EXTRA_SYSTEM_RATE = "system_rate"
 
         /** Short phrases that end a chat conversation. */
         private val CHAT_END = Regex("^\\s*((ok|okej|okay|dobra|dobrze|super|no)[,.!]?\\s+)?(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
@@ -225,7 +243,11 @@ class PlaybackService : MediaLibraryService() {
         // Everything played or downloaded lands in one on-device cache, so books also play without coverage.
         MediaCache.init(this)
         Offline.init(this)
-        val dataSource = MediaCache.dataSourceFactory()
+        // Own books ("lektorbook://") are read aloud live by Piper; everything else goes through the cache.
+        OwnBooks.init(this)
+        BookAudio.init(this)
+        VoiceStore.refresh(this)
+        val dataSource = RoutingDataSource.Factory(MediaCache.dataSourceFactory())
 
         // Download ahead as set in Settings ("Zapas w przód"); time wins over the default size cap.
         val bufferMs = Settings.bufferMinutes * 60_000
@@ -253,6 +275,7 @@ class PlaybackService : MediaLibraryService() {
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             .build()
         player.addListener(PositionKeeper())
+        publishOwnBookPlayhead()
 
         session = MediaLibrarySession.Builder(this, WheelButtonsPlayer(player), Callback())
             .setCustomLayout(customLayout())
@@ -302,6 +325,13 @@ class PlaybackService : MediaLibraryService() {
             Bookmarks.all.collect { notifyBookmarks() }
         }
         scope.launch {
+            // Progress counts only roughly (like the phone list), so the car list is not redrawn every few seconds.
+            val progress = Positions.changes.map { it / 12 }.distinctUntilChanged()
+            combine(OwnBooks.entries, VoiceStore.states, progress) { books, _, _ -> books.size }.collect {
+                session.notifyChildrenChanged(OWN_BOOKS, it + 1, null)
+            }
+        }
+        scope.launch {
             Library.results.collect { session.notifyChildrenChanged(RESULTS, it.size + 1, null) }
         }
         scope.launch {
@@ -321,6 +351,7 @@ class PlaybackService : MediaLibraryService() {
         savePosition()
         bargeIn.stop()
         scope.cancel()
+        BookAudio.release()
         voice.destroy()
         speech.shutdown()
         recordingThread.shutdown()
@@ -347,6 +378,7 @@ class PlaybackService : MediaLibraryService() {
                 .add(CMD_BOOKMARK)
                 .add(CMD_PLAY_BOOKMARK)
                 .add(CMD_CHAT_MODEL)
+                .add(CMD_BOOK_VOICE)
                 .apply { JUMP_COMMANDS.values.forEach { add(it) } }
                 .build()
             Diag.log("Controller connected: ${controller.packageName}")
@@ -424,6 +456,11 @@ class PlaybackService : MediaLibraryService() {
             when (customCommand.customAction) {
                 ACTION_PLAY_BOOKMARK -> args.getString(EXTRA_ID)?.let { id -> playFrom(id, args.getLong(EXTRA_POSITION)) }
                 ACTION_CHAT_MODEL -> switchChatModel()
+                ACTION_BOOK_VOICE -> args.getString(EXTRA_VOICE)?.let { v ->
+                    val systemVoice = if (args.containsKey(EXTRA_SYSTEM_VOICE)) args.getString(EXTRA_SYSTEM_VOICE)?.ifEmpty { null } else Settings.systemVoiceName
+                    val systemRate = args.getFloat(EXTRA_SYSTEM_RATE, Settings.systemVoiceRate)
+                    scope.launch { switchBookVoice(v, systemVoice, systemRate) }
+                }
                 // During a conversation the mic button continues it (interrupting the answer); otherwise a search.
                 ACTION_TALK -> requestListen(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT, "Mic button")
                 ACTION_MIC_TEST -> playWhenFound(record())
@@ -477,12 +514,14 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val children = when (parentId) {
-                // Same tabs as the phone: Moja lista, Szukaj, Czat. Playlists live inside Moja lista.
+                // Same tabs as the phone: Moja lista, Szukaj, Czat, Książki (Android Auto shows up to 4).
                 ROOT -> listOf(
                     folder(MY_LIST, getString(R.string.tab_my_list), AutoHints.GRID),
                     folder(RESULTS, getString(R.string.tab_results)),
+                    folder(OWN_BOOKS, getString(R.string.tab_own_books)),
                     folder(CHAT, getString(R.string.tab_chat), AutoHints.GRID),
                 )
+                OWN_BOOKS -> ownBookItems()
                 MY_LIST -> listOf(myListTalkItem(), playlistsTile(), bookmarksTile()) + myListItems()
                 PLAYLISTS -> playlistFolders()
                 BOOKMARKS -> bookmarkBooks()
@@ -984,6 +1023,7 @@ class PlaybackService : MediaLibraryService() {
 
         /** A book queued after a spoken reply starts at 0; jump to where it was left. */
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            publishPlayheadNow()
             session.setCustomLayout(customLayout())
             val id = mediaItem?.mediaId ?: return
             when {
@@ -1005,6 +1045,7 @@ class PlaybackService : MediaLibraryService() {
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            publishPlayheadNow()
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                 val id = oldPosition.mediaItem?.mediaId?.takeUnless { isTransient(it) } ?: return
                 if (reallyAtEnd(id, oldPosition.positionMs, Positions.duration(id))) {
@@ -1065,6 +1106,30 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Tells the own-book source where playback is, so it reads (and Piper generates) only about two
+     * minutes ahead instead of filling the whole player buffer.
+     */
+    private fun publishOwnBookPlayhead() {
+        scope.launch {
+            while (true) {
+                publishPlayheadNow()
+                delay(500)
+            }
+        }
+    }
+
+    /** Also right after a new item or a seek, so the source knows the target before it reads. */
+    private fun publishPlayheadNow() {
+        val id = player.currentMediaItem?.mediaId
+        if (id != null && OwnBooks.isOwn(id)) {
+            BookAudio.playheadBook = OwnBooks.bookId(id)
+            BookAudio.playheadMs = player.currentPosition
+        } else {
+            BookAudio.playheadMs = -1
+        }
+    }
+
     /** Last seek made by the listener (or by us to a saved place), see savePosition(). */
     private var lastSeekAt = 0L
 
@@ -1091,6 +1156,8 @@ class PlaybackService : MediaLibraryService() {
      * stream (offline cache, muxed MP4) never makes a book "wysłuchane" in the middle.
      */
     private fun reallyAtEnd(id: String, positionMs: Long, playerDurationMs: Long): Boolean {
+        // An own book is made on the phone: its stream ends only where the text ends.
+        if (OwnBooks.isOwn(id)) return true
         val fromTitle = Library.find(id)?.durationMinutes()?.let { it * 60_000L } ?: 0L
         val length = maxOf(playerDurationMs, Positions.duration(id), fromTitle)
         if (length <= 0) return false
@@ -1529,6 +1596,24 @@ class PlaybackService : MediaLibraryService() {
                     previousId = id
                 }
             }
+            is VoiceCommands.BookVoice -> {
+                val target = when (command.kind) {
+                    VoiceCommands.VoiceKind.MALE -> VoiceStore.voice("pl_PL-bass-high")
+                    VoiceCommands.VoiceKind.FEMALE -> VoiceStore.voice("pl_PL-gosia-medium")
+                    VoiceCommands.VoiceKind.SYSTEM -> VoiceStore.voice(SystemVoice.ID)
+                    // "zmień głos": the next voice on the list that is on the phone.
+                    null -> {
+                        val ready = VoiceStore.VOICES.filter { VoiceStore.isReady(it.id) }
+                        val at = ready.indexOfFirst { it.id == Settings.bookVoice }
+                        ready.getOrElse((at + 1) % ready.size.coerceAtLeast(1)) { VoiceStore.current }
+                    }
+                }
+                if (previousId == null) previousId = currentNonTransientId()
+                val msg = switchBookVoice(target.id)
+                setVoiceStatus(msg)
+                replyItem(msg)?.let { done += it }
+                return done to msg
+            }
             VoiceCommands.Faster, VoiceCommands.Slower -> {
                 val speed = player.playbackParameters.speed + if (command == VoiceCommands.Faster) 0.25f else -0.25f
                 player.setPlaybackSpeed(speed.coerceIn(0.75f, 2.0f))
@@ -1832,7 +1917,10 @@ class PlaybackService : MediaLibraryService() {
         voiceMode = VoiceMode.CHAT
         // Bookmarks work in a chat too (⏮ continues the last mode): "zakładka", "wróć do zakładki"...
         VoiceCommands.parse(text)
-            ?.takeIf { it is VoiceCommands.BookmarkAdd || it is VoiceCommands.BookmarkGo || it is VoiceCommands.BookmarkRemove }
+            ?.takeIf {
+                it is VoiceCommands.BookmarkAdd || it is VoiceCommands.BookmarkGo || it is VoiceCommands.BookmarkRemove ||
+                    it is VoiceCommands.BookVoice
+            }
             ?.let { command ->
                 Log.i(TAG, "Voice command in chat: $command")
                 followUpAfterReply = false
@@ -2018,6 +2106,64 @@ class PlaybackService : MediaLibraryService() {
             player.prepare()
             player.play()
         }
+    }
+
+    /**
+     * Reading voice for own books (Settings or "głos kobiecy"). The place is kept by sentence, since
+     * the voices speak at different paces; a book playing right now goes on in the new voice.
+     */
+    private suspend fun switchBookVoice(
+        voiceId: String,
+        systemVoice: String? = Settings.systemVoiceName,
+        systemRate: Float = Settings.systemVoiceRate,
+    ): String {
+        val voice = VoiceStore.voice(voiceId)
+        if (!VoiceStore.isReady(voice.id)) {
+            if (Offline.onMeteredNetwork(this)) return "Głos ${voice.spoken} trzeba najpierw pobrać w ustawieniach, najlepiej przez Wi-Fi."
+            VoiceStore.download(this, voice.id)
+            return "Pobieram głos ${voice.spoken}, to potrwa chwilę. Potem przełącz jeszcze raz."
+        }
+        val systemChanged = systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate
+        if (Settings.bookVoice == voice.id && !(voice.id == SystemVoice.ID && systemChanged)) return "Już czyta głos ${voice.spoken}."
+        val playingOwn = player.currentMediaItem?.mediaId?.takeIf { OwnBooks.isOwn(it) }
+        val ownId = playingOwn ?: previousId?.takeIf { OwnBooks.isOwn(it) }
+        val oldPosition = if (playingOwn != null) player.currentPosition else ownId?.let { Positions.get(it) } ?: 0L
+        val wasPlaying = player.playWhenReady
+        if (playingOwn != null) {
+            savePosition()
+            player.stop()
+        }
+        val newPosition = withContext(Dispatchers.IO) {
+            val index = ownId?.let { runCatching { BookAudio.sentenceAtMs(OwnBooks.bookId(it), oldPosition) }.getOrNull() }
+            // Bookmarks of own books stay on their sentence too.
+            val markSentences = Bookmarks.all.value.filter { OwnBooks.isOwn(it.bookId) }.mapNotNull { m ->
+                runCatching { m to BookAudio.sentenceAtMs(OwnBooks.bookId(m.bookId), m.positionMs) }.getOrNull()
+            }
+            Settings.bookVoice = voice.id
+            Settings.systemVoiceName = systemVoice
+            Settings.systemVoiceRate = systemRate
+            BookAudio.release()
+            Bookmarks.move(
+                markSentences.mapNotNull { (m, i) ->
+                    runCatching { m to BookAudio.startMsOfSentence(OwnBooks.bookId(m.bookId), i) }.getOrNull()
+                }.toMap()
+            )
+            if (ownId == null || index == null) null
+            else runCatching { BookAudio.startMsOfSentence(OwnBooks.bookId(ownId), index) }.getOrNull()
+        }
+        Diag.log("Book voice: ${if (voice.id == SystemVoice.ID) SystemVoice.key() else voice.id} (${ownId ?: "no own book"} ${oldPosition / 1000}s -> ${newPosition?.div(1000)}s)")
+        if (ownId != null && newPosition != null) {
+            Positions.save(ownId, newPosition, 0)
+            lastSeekAt = System.currentTimeMillis()
+        }
+        if (playingOwn != null) {
+            runCatching { resolveOne(MediaItem.Builder().setMediaId(playingOwn).build()) }.getOrNull()?.let { item ->
+                player.setMediaItems(listOf(item), 0, newPosition ?: oldPosition)
+                player.prepare()
+                player.playWhenReady = wasPlaying
+            }
+        }
+        return "Czyta teraz głos ${voice.spoken}."
     }
 
     /** Car chat button "Model: …": basic ⇄ better, silently; the button and the Słucham tile show the new one. */
@@ -2300,6 +2446,32 @@ class PlaybackService : MediaLibraryService() {
             session.notifyChildrenChanged(PLAYLIST_PREFIX + it, Playlists.select(Library.myList.value, it).size, null)
         }
     }
+
+    /** Car "Książki": started books first (most recent on top), like Moja lista; a note while the voice is missing. */
+    private fun ownBookItems(): List<MediaItem> {
+        val books = Library.visible(OwnBooks.entries.value, null)
+        if (books.isEmpty()) return listOf(infoItem("own:info", "Brak własnych książek", "Dodaj EPUB, TXT lub PDF w telefonie (zakładka Książki)"))
+        val items = books.mapIndexed { i, e ->
+            playable(e, i + 1, group = if (Positions.get(e.id) > 0) "Słuchane teraz" else "Do posłuchania")
+        }
+        if (!VoiceStore.isReady()) {
+            return listOf(infoItem("own:info", "Głos lektora nie jest pobrany", "Pobierz go w telefonie: Ustawienia, Głos lektora")) + items
+        }
+        return items
+    }
+
+    private fun infoItem(id: String, title: String, subtitle: String): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(false)
+                    .build()
+            )
+            .build()
 
     private fun myListItems(): List<MediaItem> =
         Library.visibleMyList().mapIndexed { i, e ->

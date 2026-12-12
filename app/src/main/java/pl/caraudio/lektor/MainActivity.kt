@@ -32,6 +32,8 @@ class MainActivity : ComponentActivity() {
         Offline.init(this)
         Playlists.init(this)
         Bookmarks.init(this)
+        pl.caraudio.lektor.books.OwnBooks.init(this)
+        pl.caraudio.lektor.books.VoiceStore.refresh(this)
         LektorColors.light = Settings.lightTheme
         requestPermissions()
         setContent {
