@@ -16,3 +16,4 @@ tools/*.png
 # Piper test: engine AAR is downloaded, not committed
 pipertest/libs/
 DOCUMENTS/piper_probki/
+app/libs/

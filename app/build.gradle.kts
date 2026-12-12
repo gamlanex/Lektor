@@ -27,6 +27,9 @@ android {
 
         // Default keys baked into the build; a key typed in the app's settings takes precedence.
         buildConfigField("String", "OPENAI_API_KEY", quoted(localProperties.getProperty("openai.apiKey", "")))
+        // Piper (sherpa-onnx) native libraries: phones only, keeps the APK smaller.
+        ndk { abiFilters += "arm64-v8a" }
+
         buildConfigField("String", "ANTHROPIC_API_KEY", quoted(localProperties.getProperty("anthropic.apiKey", "")))
     }
 
@@ -45,6 +48,8 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        // sherpa-onnx (Piper voice) may be built with a newer Kotlin than this project's 2.0.
+        freeCompilerArgs += "-Xskip-metadata-version-check"
     }
 
     buildFeatures {
@@ -82,6 +87,10 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     // Drag to reorder books in the "Ułóż" mode.
     implementation("sh.calvin.reorderable:reorderable:2.4.0")
+
+    // On-device Piper voice for "Moje książki". 1.13.x: 2.x dropped the espeak phonemizer Polish voices need.
+    // Not in git (48 MB): download sherpa-onnx-1.13.8.aar from github.com/k2-fsa/sherpa-onnx releases into app/libs.
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
 
     testImplementation("junit:junit:4.13.2")
 }
