@@ -1910,7 +1910,10 @@ class PlaybackService : MediaLibraryService() {
         voiceMode = VoiceMode.CHAT
         // Bookmarks work in a chat too (⏮ continues the last mode): "zakładka", "wróć do zakładki"...
         VoiceCommands.parse(text)
-            ?.takeIf { it is VoiceCommands.BookmarkAdd || it is VoiceCommands.BookmarkGo || it is VoiceCommands.BookmarkRemove }
+            ?.takeIf {
+                it is VoiceCommands.BookmarkAdd || it is VoiceCommands.BookmarkGo || it is VoiceCommands.BookmarkRemove ||
+                    it is VoiceCommands.BookVoice
+            }
             ?.let { command ->
                 Log.i(TAG, "Voice command in chat: $command")
                 followUpAfterReply = false

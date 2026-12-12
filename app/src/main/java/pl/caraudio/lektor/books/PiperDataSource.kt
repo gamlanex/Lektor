@@ -69,7 +69,8 @@ class PiperDataSource : BaseDataSource(true) {
             bytesTransferred(n)
             return n
         }
-        val s = stream ?: run {
+        // A stream closed under this reader (the book was re-read from another place): take the current one.
+        val s = stream?.takeUnless { it.isClosed } ?: run {
             if (!opened) throw IOException("Not opened")
             val (created, b) = BookAudio.streamFor(bookId, dataPosition)
             stream = created

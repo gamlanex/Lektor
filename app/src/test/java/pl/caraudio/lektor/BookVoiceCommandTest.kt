@@ -22,6 +22,11 @@ class BookVoiceCommandTest {
     fun toggle() {
         assertEquals(BookVoice(null), VoiceCommands.parse("zmień głos"))
         assertEquals(BookVoice(null), VoiceCommands.parse("zmień lektora"))
+        // Heard on the phone, went to the AI before.
+        assertEquals(BookVoice(null), VoiceCommands.parse("drugi głos"))
+        assertEquals(BookVoice(null), VoiceCommands.parse("Przełącz na drugi głos"))
+        assertEquals(BookVoice(null), VoiceCommands.parse("tak Zmień lektora"))
+        assertEquals(BookVoice(null), VoiceCommands.parse("inny lektor"))
     }
 
     @Test

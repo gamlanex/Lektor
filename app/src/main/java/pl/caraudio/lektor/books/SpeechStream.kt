@@ -164,12 +164,21 @@ class SpeechStream(
         written + (remainingChars * bytesPerChar).toLong()
     }
 
+    /** Closed (replaced by a stream from another place, or released): a reader must get a new one. */
+    val isClosed: Boolean get() = synchronized(lock) { closed }
+
     override fun close() {
         synchronized(lock) {
             closed = true
             lock.notifyAll()
         }
-        worker.join(3_000)
+        // Called from the player's loading thread too, which it interrupts to cancel a load:
+        // the file must still be let go of.
+        try {
+            worker.join(3_000)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         synchronized(lock) { runCatching { raf.close() } }
         file.delete()
     }

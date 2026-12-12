@@ -40,6 +40,7 @@ object VoiceCommands {
 
     private val FEMALE_WORDS = listOf("kobiec", "damsk", "kobiet", "gosi", "żeńsk", "lektork")
     private val MALE_WORDS = listOf("męsk", "mężczyzn", "bass", "basow", "facet")
+    private val CHANGE_WORDS = listOf("zmień", "zmien", "przełącz", "inn", "drug", "następn", "kolejn", "nowy")
     private val SYSTEM_WORDS = listOf("systemow", "google", "android", "zapasow", "telefon")
 
     private val RECAP_PHRASES = listOf("przypomnij", "co było", "co się działo", "o czym była", "o czym jest", "streść", "streszcz")
@@ -101,8 +102,8 @@ object VoiceCommands {
                 system -> return BookVoice(VoiceKind.SYSTEM)
                 female && !male -> return BookVoice(VoiceKind.FEMALE)
                 male && !female -> return BookVoice(VoiceKind.MALE)
-                words.size <= 3 && (text.startsWith("zmień") || text.startsWith("inny") || text.startsWith("przełącz")) ->
-                    return BookVoice(null)
+                // "zmień głos", "drugi głos", "przełącz na inny głos", "tak, zmień lektora".
+                words.size <= 5 && words.any { w -> CHANGE_WORDS.any { w.startsWith(it) } } -> return BookVoice(null)
             }
         }
 

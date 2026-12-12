@@ -77,12 +77,14 @@ object BookAudio {
     @Synchronized
     fun streamFor(bookId: String, position: Long): Pair<SpeechStream, Long> {
         val s = session(bookId)
-        val current = s.stream
+        val current = s.stream?.takeUnless { it.isClosed }
         val bytesPerSecond = voice().sampleRate * 2L
         if (current != null && position >= s.base) {
             val (made, done) = current.progress
             if (position - s.base <= made + REUSE_AHEAD_MS * bytesPerSecond / 1000 || done) return current to s.base
         }
+        // Forgotten first: a close cut short must not leave a dead stream to be handed out again.
+        s.stream = null
         current?.close()
         val index = s.timeline.sentenceAt(position)
         val base = s.timeline.startByte(index)
