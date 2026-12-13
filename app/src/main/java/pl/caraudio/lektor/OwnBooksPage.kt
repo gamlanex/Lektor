@@ -120,7 +120,13 @@ fun OwnBooksPage(
         }
     }
     val openPicker = {
-        picker.launch(arrayOf("application/epub+zip", "text/plain", "application/pdf", "application/octet-stream"))
+        picker.launch(
+            arrayOf(
+                "application/epub+zip", "text/plain", "application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/msword",
+                "application/octet-stream",
+            ),
+        )
     }
     val play = { e: Entry ->
         if (voice is VoiceStore.State.Ready) onPlay(e) else askVoice = true
@@ -143,7 +149,7 @@ fun OwnBooksPage(
                 Spacer(Modifier.width(8.dp))
                 Text("Wczytuję…", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
             } else {
-                Text("EPUB, TXT lub PDF z telefonu", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+                Text("EPUB, DOCX, TXT lub PDF z telefonu", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
             }
         }
         message?.let {
@@ -162,7 +168,7 @@ fun OwnBooksPage(
                 Text("Nie masz jeszcze własnych książek", color = LektorColors.Text)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Dodaj plik EPUB, TXT lub PDF – lektor przeczyta go bez internetu.",
+                    "Dodaj plik EPUB, DOCX, TXT lub PDF – lektor przeczyta go bez internetu.",
                     color = LektorColors.TextDim,
                     style = MaterialTheme.typography.bodySmall,
                 )

@@ -2470,7 +2470,7 @@ class PlaybackService : MediaLibraryService() {
     /** Car "Książki": started books first (most recent on top), like Moja lista; a note while the voice is missing. */
     private fun ownBookItems(): List<MediaItem> {
         val books = Library.visible(OwnBooks.entries.value, null)
-        if (books.isEmpty()) return listOf(infoItem("own:info", "Brak własnych książek", "Dodaj EPUB, TXT lub PDF w telefonie (zakładka Książki)"))
+        if (books.isEmpty()) return listOf(infoItem("own:info", "Brak własnych książek", "Dodaj EPUB, DOCX, TXT lub PDF w telefonie (zakładka Książki)"))
         val google = Settings.bookVoice == GoogleTts.ID
         val items = books.mapIndexed { i, e ->
             // With the Google reader the driver sees whether the book plays without signal.

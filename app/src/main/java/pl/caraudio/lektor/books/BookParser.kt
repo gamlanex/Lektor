@@ -30,11 +30,95 @@ object BookParser {
     fun parse(fileName: String, bytes: ByteArray): LocalBook {
         val name = fileName.substringBeforeLast('.')
         return when {
+            isOldWord(bytes) || fileName.endsWith(".doc", ignoreCase = true) ->
+                throw UnsupportedBook("To stary format Worda (.doc). Otwórz go w Wordzie i zapisz jako .docx – wtedy Lektor go przeczyta.")
+            isZip(bytes) && (fileName.endsWith(".docx", ignoreCase = true) || hasEntry(bytes, "word/document.xml")) -> parseDocx(bytes, name)
             fileName.endsWith(".epub", ignoreCase = true) || isZip(bytes) -> parseEpub(bytes, name)
             fileName.endsWith(".txt", ignoreCase = true) || !looksBinary(bytes) -> parseTxt(decodeText(bytes), name)
-            else -> throw UnsupportedBook("Nieobsługiwany format: $fileName (obsługiwane: EPUB, TXT i PDF z tekstem)")
+            else -> throw UnsupportedBook("Nieobsługiwany format: $fileName (obsługiwane: EPUB, DOCX, TXT i PDF z tekstem)")
         }
     }
+
+    // ---------- DOCX ----------
+
+    /**
+     * Word: word/document.xml paragraph by paragraph. Chapters start at headings - paragraphs whose style
+     * is "heading N"/"Title" (styles.xml keeps the English names in any language of Word) or that carry an
+     * outline level; the top level present is used. Without headings: parts as for TXT. Images, comments
+     * and deleted text (tracked changes) are left out; tables are read row by row as plain text.
+     */
+    fun parseDocx(bytes: ByteArray, fallbackTitle: String): LocalBook {
+        val files = unzip(bytes)
+        val document = files["word/document.xml"]?.let { String(it, Charsets.UTF_8) }
+            ?: throw UnsupportedBook("To nie jest poprawny plik DOCX (brak word/document.xml)")
+        val core = files["docProps/core.xml"]?.let { String(it, Charsets.UTF_8) }
+        val title = core?.let { tagText(it, "dc:title") }?.let(::decodeEntities)?.trim().orEmpty().ifBlank { fallbackTitle }
+        val author = core?.let { tagText(it, "dc:creator") }?.let(::decodeEntities)?.trim().orEmpty()
+
+        // Style id -> heading level (0 = Title, 1.. = Heading N), from names or outline levels.
+        val levels = mutableMapOf<String, Int>()
+        files["word/styles.xml"]?.let { String(it, Charsets.UTF_8) }?.let { styles ->
+            Regex("(?s)<w:style\\b([^>]*)>(.*?)</w:style>").findAll(styles).forEach { m ->
+                val id = attributes(m.groupValues[1])["w:styleid"] ?: return@forEach
+                val body = m.groupValues[2]
+                val styleName = Regex("<w:name\\s+w:val=\"([^\"]*)\"").find(body)?.groupValues?.get(1)?.lowercase().orEmpty()
+                val level = when {
+                    styleName == "title" -> 0
+                    styleName.startsWith("heading ") -> styleName.removePrefix("heading ").toIntOrNull()
+                    else -> Regex("<w:outlineLvl\\s+w:val=\"(\\d)\"").find(body)?.groupValues?.get(1)?.toIntOrNull()?.plus(1)
+                }
+                if (level != null) levels[id] = level
+            }
+        }
+
+        data class Para(val text: String, val level: Int?)
+        val body = document.substringAfter("<w:body", document)
+        val paragraphs = Regex("(?s)<w:p\\b[^>]*?(?:/>|>(.*?)</w:p>)").findAll(body).map { m ->
+            val xml = m.groupValues[1]
+            val style = Regex("<w:pStyle\\s+w:val=\"([^\"]*)\"").find(xml)?.groupValues?.get(1)
+            val outline = Regex("<w:outlineLvl\\s+w:val=\"(\\d)\"").find(xml)?.groupValues?.get(1)?.toIntOrNull()?.plus(1)
+            val text = Regex("(?s)<w:t\\b[^>]*>(.*?)</w:t>|<w:tab\\b[^>]*/>|<w:br\\b[^>]*/>").findAll(xml).joinToString("") { t ->
+                when {
+                    t.value.startsWith("<w:tab") -> " "
+                    t.value.startsWith("<w:br") -> "\n"
+                    else -> decodeEntities(t.groupValues[1])
+                }
+            }
+            Para(text.trim(), style?.let { levels[it] } ?: outline)
+        }.filter { it.text.isNotEmpty() }.toList()
+        if (paragraphs.isEmpty()) throw UnsupportedBook("W tym DOCX nie ma tekstu do czytania")
+
+        // The document title (style Title) is not a chapter; chapters start at the top heading level used.
+        val top = paragraphs.mapNotNull { it.level }.filter { it >= 1 }.minOrNull()
+        val chapters = mutableListOf<BookChapter>()
+        var chapterTitle: String? = null
+        val text = StringBuilder()
+        fun flush() {
+            val t = normalize(text.toString())
+            if (t.isNotEmpty()) chapters += BookChapter(chapterTitle ?: "Wstęp", t)
+            text.clear()
+        }
+        for (p in paragraphs) {
+            if (top != null && p.level == top && p.text.length <= 100) {
+                flush()
+                chapterTitle = p.text.replace('\n', ' ')
+            } else {
+                text.append(p.text).append("\n\n")
+            }
+        }
+        flush()
+        val result = if (chapters.size <= 1) splitIntoParts(normalize(paragraphs.joinToString("\n\n") { it.text })) else foldTiny(chapters)
+        return LocalBook(title, author, result)
+    }
+
+    private fun isOldWord(b: ByteArray) =
+        b.size > 8 && b[0] == 0xD0.toByte() && b[1] == 0xCF.toByte() && b[2] == 0x11.toByte() && b[3] == 0xE0.toByte()
+
+    private fun hasEntry(bytes: ByteArray, name: String): Boolean = runCatching {
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            generateSequence { zip.nextEntry }.any { it.name == name }
+        }
+    }.getOrDefault(false)
 
     // ---------- TXT ----------
 
