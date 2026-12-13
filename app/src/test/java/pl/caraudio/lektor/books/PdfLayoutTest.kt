@@ -65,6 +65,34 @@ class PdfLayoutTest {
     }
 
     @Test
+    fun breakAtParagraphStartIsSplitOut() {
+        val s = Sentences.split("Nie powinien jej otwierać.\n\n* W paczce był zszywany zeszyt.")
+        assertEquals(2, s.size)
+        assertTrue(s[1].breakBefore)
+        assertEquals("W paczce był zszywany zeszyt.", s[1].text)
+    }
+
+    @Test
+    fun starLineIsABreakEvenWhereItIsNotCentred() {
+        val page = chapterPage().let { p ->
+            PdfText.Page(p.width, p.lines.map { if (it.text == "*") PdfText.Line("*", 64f, 70f) else it })
+        }
+        val text = PdfText.toPlainText(listOf(page))
+        assertTrue(text, text.contains("\n\n${Sentences.SCENE_BREAK}\n\nMarek"))
+        val plain = PdfText.toPlainText(listOf("$l1\n$l2\nkoniec sceny.\n*\nNowa scena zaczyna się tutaj."))
+        assertTrue(plain, plain.contains("\n\n${Sentences.SCENE_BREAK}\n\nNowa scena"))
+    }
+
+    @Test
+    fun capitalAndRomanTitlesWithoutPositions() {
+        val chapter = "$l1\n$l2\nkoniec akapitu.\nKolejny akapit zaczyna się tutaj, a potem biegnie dalej przez całą\nlinię i jeszcze jedną, aż do kropki na końcu akapitu tutaj.\n".repeat(20)
+        val text = PdfText.toPlainText(listOf("NASTĘPNE DRZWI\nrozdziały I–XI\nI. ZAMUROWANE\n$chapter", "II. ZBIEGI\n$chapter"))
+        val book = BookParser.parseTxt(text, "x")
+        assertEquals(listOf("I. ZAMUROWANE", "II. ZBIEGI"), book.chapters.map { it.title })
+        assertTrue(book.chapters[1].text.startsWith("Marek"))
+    }
+
+    @Test
     fun flagsSurviveTheFileAndOldFlagsStillRead() {
         val s = Sentence("Tekst.", paragraphEnd = true, breakBefore = true)
         assertEquals(s, Sentence.fromLine("${s.flag()}|${s.text}"))

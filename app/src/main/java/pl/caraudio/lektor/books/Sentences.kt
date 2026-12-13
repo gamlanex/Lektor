@@ -26,7 +26,11 @@ object Sentences {
 
     /** A scene break line as the importers write it (PDF: a centred line with no letters). */
     const val SCENE_BREAK = "* * *"
-    private val INLINE_BREAK = Regex("(?<=[.!?…\"”»])\\s+(?:[*⁂#]\\s*){1,3}\\s+(?=[\\p{Lu}„\"«–—-])")
+    // After a sentence end or at a line start: "* ", "* * * ", "*** " before a capital.
+    private val INLINE_BREAK = Regex(
+        "(?:(?<=[.!?…\"”»])\\s+|^[ \\t]*)(?:[*⁂#][ \\t]*){1,3}\\s+(?=[\\p{Lu}„\"«–—-])",
+        RegexOption.MULTILINE,
+    )
     private const val JOIN_BELOW = 60
 
     // End of sentence (optionally a closing quote/bracket), whitespace, then something that starts one.

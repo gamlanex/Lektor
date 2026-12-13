@@ -23,6 +23,7 @@ object PdfText {
 
     private val PAGE_NUMBER = Regex("^(-\\s*)?\\d{1,4}(\\s*-)?$|^(strona|str\\.|page)\\s*\\d{1,4}(\\s*(z|/|of)\\s*\\d{1,4})?$", RegexOption.IGNORE_CASE)
     private val ROMAN = Regex("^[ivxlc]{1,6}$", RegexOption.IGNORE_CASE)
+    private val ROMAN_TITLE = Regex("^[IVXLC]{1,7}\\.\\s+\\S.*$")
     private val HEADING = Regex(
         "^(rozdział|rozdzial|część|czesc|księga|ksiega|chapter|prolog|epilog)\\b.{0,60}$",
         RegexOption.IGNORE_CASE,
@@ -69,13 +70,14 @@ object PdfText {
         for ((index, line) in lines.withIndex()) {
             val text = line.text
             val kind = kinds[index]
-            if (kind == Kind.CENTRED) {
-                if (!text.any { it.isLetterOrDigit() }) {
-                    flushHeading()
-                    out.append("\n\n").append(Sentences.SCENE_BREAK).append("\n\n")
-                    previous = null
-                    continue
-                }
+            // A short line of only marks ("*", "* * *", "***") is a scene break wherever it stands.
+            if (text.length <= 9 && !text.any { it.isLetterOrDigit() } && text.any { it in "*⁂#~•◆" }) {
+                flushHeading()
+                out.append("\n\n").append(Sentences.SCENE_BREAK).append("\n\n")
+                previous = null
+                continue
+            }
+            if (kind == Kind.CENTRED || isTitleLine(text)) {
                 if (text.length <= 70) {
                     heading += text
                     continue
@@ -106,6 +108,14 @@ object PdfText {
         }
         flushHeading()
         return out.toString().replace(Regex("\n{3,}"), "\n\n").trim()
+    }
+
+    /** "I. ZAMUROWANE", "XI. Ostatni", "NASTĘPNE DRZWI": a title line whatever its position. */
+    private fun isTitleLine(text: String): Boolean {
+        if (text.length > 60) return false
+        if (ROMAN_TITLE.matches(text)) return true
+        val letters = text.count { it.isLetter() }
+        return letters >= 3 && text.none { it.isLowerCase() } && !text.endsWith(",") && text.count { it == ' ' } <= 8
     }
 
     /**
