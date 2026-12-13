@@ -120,6 +120,15 @@ object Settings {
         get() = prefs.getFloat("google_rate", 1.0f)
         set(value) = prefs.edit().putFloat("google_rate", value).apply()
 
+    /** Piper: 0 natural, 1 clearer, 2 clearest (less randomness, word endings swallowed less). */
+    var piperClarity: Int
+        get() = prefs.getInt("piper_clarity", 0)
+        set(value) = prefs.edit().putInt("piper_clarity", value).apply()
+
+    var piperRate: Float
+        get() = prefs.getFloat("piper_rate", 1.0f)
+        set(value) = prefs.edit().putFloat("piper_rate", value).apply()
+
     /** Characters sent to Google this month, as "yyyy-MM:count" (guards the free monthly allowance). */
     var googleCharsMonth: String
         get() = prefs.getString("google_chars_month", "") ?: ""

@@ -64,6 +64,8 @@ import pl.caraudio.lektor.books.OwnBooks
 import pl.caraudio.lektor.books.OwnChapter
 import pl.caraudio.lektor.books.SystemVoice
 import pl.caraudio.lektor.books.GoogleTts
+import pl.caraudio.lektor.books.PiperVoice
+import pl.caraudio.lektor.books.SpeechStream
 import pl.caraudio.lektor.books.SystemVoicePreview
 import pl.caraudio.lektor.books.VoiceStore
 
@@ -474,6 +476,9 @@ fun BookVoicePicker(
     googleVoice: String,
     googleRate: Float,
     onGoogle: (String, String, Float) -> Unit,
+    piperClarity: Int = 0,
+    piperRate: Float = 1.0f,
+    onPiper: ((Int, Float) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val states by VoiceStore.states.collectAsStateWithLifecycle()
@@ -510,9 +515,75 @@ fun BookVoicePicker(
             if (v.id == GoogleTts.ID && selected == GoogleTts.ID) {
                 GoogleVoiceOptions(googleKey, googleVoice, googleRate, onGoogle)
             }
+            if (onPiper != null && selected == v.id && v.id != SystemVoice.ID && v.id != GoogleTts.ID && state is VoiceStore.State.Ready) {
+                PiperVoiceOptions(v.id, piperClarity, piperRate, onPiper)
+            }
         }
     }
 }
+
+/** Under a Piper voice: how clearly (less randomness) and how fast it reads, each with a sample. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun PiperVoiceOptions(voiceId: String, clarity: Int, rate: Float, onChange: (Int, Float) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+
+    fun sample(c: Int, r: Float) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val voice = PiperVoice(VoiceStore.dir(context, voiceId), c, r)
+                    try {
+                        val samples = voice.generate(PIPER_SAMPLE, PiperVoice.BURST_THREADS)
+                        playPcm(SpeechStream.pcm16(samples, 0), voice.sampleRate)
+                    } finally {
+                        voice.close()
+                    }
+                }
+            }
+            busy = false
+        }
+    }
+
+    Column(Modifier.padding(start = 40.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Wyrazistość (posłuchaj ▶)", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            if (busy) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = LektorColors.Books)
+            } else {
+                IconButton(onClick = { sample(clarity, rate) }) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Posłuchaj", tint = LektorColors.Books)
+                }
+            }
+        }
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PiperVoice.CLARITY_LABELS.forEachIndexed { c, label ->
+                androidx.compose.material3.FilterChip(
+                    selected = clarity == c,
+                    onClick = { onChange(c, rate); sample(c, rate) },
+                    label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+                )
+            }
+        }
+        Text("Tempo", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PiperVoice.RATES.forEach { (r, label) ->
+                androidx.compose.material3.FilterChip(
+                    selected = rate == r,
+                    onClick = { onChange(clarity, r); sample(clarity, r) },
+                    label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+                )
+            }
+        }
+    }
+}
+
+private const val PIPER_SAMPLE =
+    "Zatrzymał się przy drzwiach swojego mieszkania i nasłuchiwał. W ciemności usłyszał ciche, równomierne kroki."
 
 /** Under "Google": the key of the private project, the five chosen voices (with a sample) and the pace. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
