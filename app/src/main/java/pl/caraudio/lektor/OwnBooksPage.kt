@@ -206,14 +206,7 @@ fun OwnBooksPage(
                             .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Rounded.AutoStories,
-                            null,
-                            tint = if (current && isPlaying) LektorColors.Books else LektorColors.TextDim,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
                             Text(
                                 e.title,
                                 color = LektorColors.Text,
