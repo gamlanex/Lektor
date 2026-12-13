@@ -331,7 +331,7 @@ class GoogleVoice(private val context: Context) : ReadingVoice {
     private var lastSentences: List<Sentence>? = null
     private var lastPieces: List<FloatArray> = emptyList()
 
-    override fun asSynth(): Synth = object : Synth {
+    override fun asSynth(): Synth = object : ContextSynth {
         override val sampleRate: Int get() = GoogleTts.SAMPLE_RATE
 
         override fun generateAt(sentences: List<Sentence>, i: Int, threads: Int): Piece {
