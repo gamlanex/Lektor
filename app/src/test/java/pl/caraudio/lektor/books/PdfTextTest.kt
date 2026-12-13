@@ -43,7 +43,7 @@ class PdfTextTest {
     @Test
     fun scansHaveNoText() {
         assertTrue(PdfText.isScan(listOf("", " ", "12")))
-        assertTrue(PdfText.isScan(emptyList()))
+        assertTrue(PdfText.isScan(emptyList<String>()))
         assertFalse(PdfText.isScan(listOf(body + body, body + body)))
     }
 }

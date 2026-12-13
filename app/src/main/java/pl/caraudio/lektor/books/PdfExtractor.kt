@@ -17,7 +17,7 @@ object PdfExtractor {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
             SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 13
 
-    fun pages(file: File): List<String> {
+    fun pages(file: File): List<PdfText.Page> {
         if (!isSupported()) throw BookParser.UnsupportedBook("Czytanie PDF wymaga Androida 15 lub nowszego.")
         return try {
             read(file)
@@ -29,11 +29,25 @@ object PdfExtractor {
     }
 
     @RequiresExtension(extension = Build.VERSION_CODES.S, version = 13)
-    private fun read(file: File): List<String> =
+    private fun read(file: File): List<PdfText.Page> =
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
             PdfRenderer(fd).use { renderer ->
                 (0 until renderer.pageCount).map { i ->
-                    renderer.openPage(i).use { page -> page.textContents.joinToString("\n") { it.text } }
+                    renderer.openPage(i).use { page ->
+                        val lines = mutableListOf<PdfText.Line>()
+                        for (content in page.textContents) {
+                            val texts = content.text.split('\n')
+                            val bounds = content.bounds
+                            // One rectangle per printed line: keep where each line starts and ends (indents,
+                            // centred titles and "* * *"). If they do not pair up, the text alone.
+                            if (bounds.size == texts.size) {
+                                texts.forEachIndexed { k, t -> lines += PdfText.Line(t, bounds[k].left, bounds[k].right) }
+                            } else {
+                                texts.forEach { lines += PdfText.Line(it) }
+                            }
+                        }
+                        PdfText.Page(page.width.toFloat(), lines)
+                    }
                 }
             }
         }

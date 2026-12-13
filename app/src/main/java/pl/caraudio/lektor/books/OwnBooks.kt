@@ -21,7 +21,7 @@ class OwnBookData(val id: String, val sentences: List<Sentence>, val chapters: L
  * "Moje książki": books imported from the phone's storage (EPUB/TXT), read aloud by Piper.
  * Each book is stored as already split sentences (no re-parsing at play time):
  *   files/own_books/<id>/meta.json       title, author, chapters (first sentence of each)
- *   files/own_books/<id>/sentences.txt   one sentence per line, "1|" = paragraph end, "0|" = not
+ *   files/own_books/<id>/sentences.txt   one sentence per line, flag digit first (see Sentence.flag)
  *   files/own_books/<id>/durations.bin   bytes of audio per sentence once generated (see BookTimeline)
  * As an [Entry] (id "own:<id>", uri "lektorbook://<id>") a book plays and keeps its place like any other.
  */
@@ -94,7 +94,7 @@ object OwnBooks {
             if (sentences.isEmpty()) continue
             chapters.put(JSONObject().put("title", chapter.title).put("first", count))
             for (s in sentences) {
-                lines.append(if (s.paragraphEnd) "1|" else "0|").append(s.text).append('\n')
+                lines.append(s.flag()).append('|').append(s.text).append('\n')
                 count++
             }
         }
@@ -134,7 +134,7 @@ object OwnBooks {
     fun load(bookId: String): OwnBookData {
         val dir = dir(bookId)
         val sentences = File(dir, "sentences.txt").readLines().filter { it.length > 2 }
-            .map { Sentence(it.substring(2), paragraphEnd = it[0] == '1') }
+            .map { Sentence.fromLine(it) }
         val meta = JSONObject(File(dir, "meta.json").readText())
         val array = meta.getJSONArray("chapters")
         val chapters = (0 until array.length()).map { i ->

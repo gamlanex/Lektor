@@ -152,7 +152,11 @@ object BookParser {
         }
         for (raw in lines) {
             val line = raw.trim()
-            if (line.isNotEmpty() && line.length <= 70 && HEADING.matches(line)) {
+            if (line.startsWith(PdfText.HEADING_MARK)) {
+                // A title by the PDF layout (centred line).
+                flush()
+                title = line.drop(1).trim()
+            } else if (line.isNotEmpty() && line.length <= 70 && HEADING.matches(line)) {
                 flush()
                 title = line
             } else {
@@ -161,7 +165,7 @@ object BookParser {
         }
         flush()
         // No headings found (or only a tiny preface): fixed-size parts at paragraph boundaries.
-        val result = if (chapters.size <= 1) splitIntoParts(normalize(text)) else foldTiny(chapters)
+        val result = if (chapters.size <= 1) splitIntoParts(normalize(text.replace(PdfText.HEADING_MARK.toString(), ""))) else foldTiny(chapters)
         return LocalBook(fallbackTitle, "", result)
     }
 

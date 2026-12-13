@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -77,7 +78,10 @@ import pl.caraudio.lektor.books.OwnBooks
 /** One row of the reader: a chapter title or a paragraph (a run of sentences). */
 private sealed class ReaderRow {
     class Heading(val title: String) : ReaderRow()
-    class Paragraph(val sentences: IntRange) : ReaderRow()
+    object Break : ReaderRow() // scene break, "* * *"
+
+    /** [indent]: book style indents every paragraph but the first after a title or a break. */
+    class Paragraph(val sentences: IntRange, val indent: Boolean) : ReaderRow()
 }
 
 /** Page colours; the first follows the app's theme. */
@@ -100,6 +104,7 @@ private val LINE_SPACING = listOf("ciasno" to 1.25f, "zwykle" to 1.45f, "luźno"
 private data class ReaderLook(
     val fontSp: Int = Settings.readerFontSp,
     val justify: Boolean = Settings.readerJustify,
+    val indent: Boolean = Settings.readerIndent,
     val wordSpacing: Int = Settings.readerWordSpacing,
     val lineSpacing: Int = Settings.readerLineSpacing,
     val font: Int = Settings.readerFont,
@@ -108,6 +113,7 @@ private data class ReaderLook(
     fun save() {
         Settings.readerFontSp = fontSp
         Settings.readerJustify = justify
+        Settings.readerIndent = indent
         Settings.readerWordSpacing = wordSpacing
         Settings.readerLineSpacing = lineSpacing
         Settings.readerFont = font
@@ -222,6 +228,8 @@ private fun LookOptions(look: ReaderLook, onChange: (ReaderLook) -> Unit) {
         Text("Wygląd tekstu", color = LektorColors.Text, style = MaterialTheme.typography.titleMedium)
         label("Wyrównanie")
         chips(listOf("do lewej", "do obu krawędzi"), if (look.justify) 1 else 0) { onChange(look.copy(justify = it == 1)) }
+        label("Akapity")
+        chips(listOf("wcięcia, jak w książce", "odstępy"), if (look.indent) 0 else 1) { onChange(look.copy(indent = it == 0)) }
         label("Odstęp między wyrazami")
         chips(WORD_SPACING, look.wordSpacing) { onChange(look.copy(wordSpacing = it)) }
         label("Odstęp między liniami")
@@ -267,19 +275,23 @@ private fun ReaderText(
     val rows = remember(view) {
         val out = mutableListOf<ReaderRow>()
         val starts = view.data.chapters.associateBy { it.firstSentence }
+        fun paragraph(range: IntRange) {
+            out += ReaderRow.Paragraph(range, indent = out.lastOrNull() is ReaderRow.Paragraph)
+        }
         var from = 0
         for (i in sentences.indices) {
             starts[i]?.let {
-                if (from < i) out += ReaderRow.Paragraph(from until i)
+                if (from < i) paragraph(from until i)
                 out += ReaderRow.Heading(it.title)
                 from = i
             }
+            if (sentences[i].breakBefore && from == i && out.lastOrNull() !is ReaderRow.Heading) out += ReaderRow.Break
             if (sentences[i].paragraphEnd) {
-                out += ReaderRow.Paragraph(from..i)
+                paragraph(from..i)
                 from = i + 1
             }
         }
-        if (from < sentences.size) out += ReaderRow.Paragraph(from until sentences.size)
+        if (from < sentences.size) paragraph(from until sentences.size)
         out
     }
     val rowOf = remember(rows) {
@@ -327,6 +339,7 @@ private fun ReaderText(
         hyphens = if (look.justify) Hyphens.Auto else Hyphens.None,
         lineBreak = LineBreak.Paragraph,
     )
+    val indentedStyle = paragraphStyle.copy(textIndent = TextIndent(firstLine = 1.6.em))
     val highlight = page.accent.copy(alpha = 0.28f)
     // Word spacing: thin spaces before each space (letter spacing on spaces broke justified lines).
     val gap = " ".repeat(wordGap)
@@ -337,7 +350,8 @@ private fun ReaderText(
             modifier = Modifier.fillMaxSize().nestedScroll(stopFollowing),
             // The dialog reaches under the navigation bar: room at the bottom for the last lines.
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy((look.fontSp * 0.6).dp),
+            // Book style: paragraphs indented and close together; otherwise a gap between them.
+            verticalArrangement = Arrangement.spacedBy(if (look.indent) (look.fontSp * 0.2).dp else (look.fontSp * 0.6).dp),
         ) {
             itemsIndexed(rows) { _, row ->
                 when (row) {
@@ -347,7 +361,16 @@ private fun ReaderText(
                         fontSize = (look.fontSp + 4).sp,
                         fontFamily = family,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 32.dp, bottom = 16.dp),
+                    )
+                    ReaderRow.Break -> Text(
+                        "*   *   *",
+                        color = page.text.copy(alpha = 0.7f),
+                        fontSize = look.fontSp.sp,
+                        fontFamily = family,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = (look.fontSp * 0.8).dp),
                     )
                     is ReaderRow.Paragraph -> {
                         val text = buildAnnotatedString {
@@ -364,7 +387,7 @@ private fun ReaderText(
                                 if (i != row.sentences.last) append("$gap ")
                             }
                         }
-                        Text(text, style = paragraphStyle)
+                        Text(text, style = if (look.indent && row.indent) indentedStyle else paragraphStyle)
                     }
                 }
             }

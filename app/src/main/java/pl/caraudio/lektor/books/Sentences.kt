@@ -1,7 +1,20 @@
 package pl.caraudio.lektor.books
 
-/** One piece read out by Piper in one call; [paragraphEnd] gets a longer pause after it. */
-data class Sentence(val text: String, val paragraphEnd: Boolean)
+/**
+ * One piece read out by Piper in one call; [paragraphEnd] gets a longer pause after it.
+ * [breakBefore]: a scene break ("* * *") stands before it in the book - shown by the reader, not read out.
+ */
+data class Sentence(val text: String, val paragraphEnd: Boolean, val breakBefore: Boolean = false) {
+    /** Flag digit in sentences.txt: bit 1 paragraph end, bit 2 scene break before ("0|"/"1|" stay as before). */
+    fun flag(): Char = '0' + ((if (paragraphEnd) 1 else 0) or (if (breakBefore) 2 else 0))
+
+    companion object {
+        fun fromLine(line: String): Sentence {
+            val bits = (line[0] - '0').coerceIn(0, 3)
+            return Sentence(line.substring(2), paragraphEnd = bits and 1 != 0, breakBefore = bits and 2 != 0)
+        }
+    }
+}
 
 /**
  * Splits chapter text into pieces for the voice: whole sentences, long ones cut at commas/spaces
@@ -10,6 +23,10 @@ data class Sentence(val text: String, val paragraphEnd: Boolean)
 object Sentences {
 
     const val MAX_CHARS = 350
+
+    /** A scene break line as the importers write it (PDF: a centred line with no letters). */
+    const val SCENE_BREAK = "* * *"
+    private val INLINE_BREAK = Regex("(?<=[.!?…\"”»])\\s+(?:[*⁂#]\\s*){1,3}\\s+(?=[\\p{Lu}„\"«–—-])")
     private const val JOIN_BELOW = 60
 
     // End of sentence (optionally a closing quote/bracket), whitespace, then something that starts one.
@@ -17,8 +34,16 @@ object Sentences {
 
     fun split(text: String): List<Sentence> {
         val out = mutableListOf<Sentence>()
-        val paragraphs = text.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+        // "...wydarzy. * Najważniejszy..." - a break the text extraction ran into the paragraph.
+        val paragraphs = text.replace(INLINE_BREAK, "\n$SCENE_BREAK\n")
+            .split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+        var pendingBreak = false
         for (paragraph in paragraphs) {
+            // A paragraph without letters ("*", "* * *", "***", "#", "~") is a scene break: marks the next sentence.
+            if (paragraph == SCENE_BREAK || !paragraph.any { it.isLetterOrDigit() }) {
+                pendingBreak = out.isNotEmpty()
+                continue
+            }
             val pieces = mutableListOf<String>()
             for (sentence in paragraph.split(BOUNDARY)) {
                 val s = sentence.trim()
@@ -29,7 +54,8 @@ object Sentences {
                 pieces += if (s.length > MAX_CHARS) cut(s) else listOf(s)
             }
             val joined = join(pieces)
-            joined.forEachIndexed { i, s -> out += Sentence(s, paragraphEnd = i == joined.lastIndex) }
+            joined.forEachIndexed { i, s -> out += Sentence(s, paragraphEnd = i == joined.lastIndex, breakBefore = i == 0 && pendingBreak) }
+            if (joined.isNotEmpty()) pendingBreak = false
         }
         return out
     }

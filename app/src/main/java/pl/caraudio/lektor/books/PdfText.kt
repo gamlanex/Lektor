@@ -4,13 +4,25 @@ package pl.caraudio.lektor.books
  * Text pages of a PDF -> plain text for [BookParser.parseTxt]. Pure Kotlin (unit tested).
  * PDF text comes in printed lines: page numbers and running headers are dropped, words split by a
  * hyphen at the line end are joined, lines are joined into paragraphs, chapter headings stay alone.
+ * Where the PDF engine gives each line's position, the layout tells more: an indented first line starts
+ * a paragraph, a centred line is a chapter title (consecutive ones joined: "I – Drzwi") and a centred
+ * line without letters ("*", "* * *") is a scene break.
  */
 object PdfText {
+
+    /** A printed line; [left]/[right] in page points, NaN when the engine gave no position. */
+    class Line(val text: String, val left: Float = Float.NaN, val right: Float = Float.NaN)
+
+    class Page(val width: Float, val lines: List<Line>)
 
     /** Below this many letters per page on average the PDF is taken for a scan (images only). */
     const val MIN_CHARS_PER_PAGE = 80
 
-    private val PAGE_NUMBER = Regex("^(-\\s*)?(\\d{1,4}|[ivxlc]{1,6})(\\s*-)?$|^(strona|str\\.|page)\\s*\\d{1,4}(\\s*(z|/|of)\\s*\\d{1,4})?$", RegexOption.IGNORE_CASE)
+    /** Marks a line [BookParser.parseTxt] must take for a chapter title, whatever it says. */
+    const val HEADING_MARK = '\u0001'
+
+    private val PAGE_NUMBER = Regex("^(-\\s*)?\\d{1,4}(\\s*-)?$|^(strona|str\\.|page)\\s*\\d{1,4}(\\s*(z|/|of)\\s*\\d{1,4})?$", RegexOption.IGNORE_CASE)
+    private val ROMAN = Regex("^[ivxlc]{1,6}$", RegexOption.IGNORE_CASE)
     private val HEADING = Regex(
         "^(rozdział|rozdzial|część|czesc|księga|ksiega|chapter|prolog|epilog)\\b.{0,60}$",
         RegexOption.IGNORE_CASE,
@@ -23,40 +35,113 @@ object PdfText {
     fun isScan(pages: List<String>): Boolean =
         pages.isEmpty() || letterCount(pages) / pages.size < MIN_CHARS_PER_PAGE
 
-    fun toPlainText(pages: List<String>): String {
-        val pageLines = pages.map { page -> page.lines().map { it.replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() } }
-        val running = runningHeaders(pageLines)
-        val lines = pageLines.flatMap { lines ->
-            lines.filterNot { PAGE_NUMBER.matches(it) || key(it) in running }
+    @JvmName("isScanPages")
+    fun isScan(pages: List<Page>): Boolean = isScan(pages.map { p -> p.lines.joinToString("\n") { it.text } })
+
+    /** Pages as bare text (no positions). */
+    fun toPlainText(pages: List<String>): String =
+        toPlainText(pages.map { page -> Page(0f, page.lines().map { Line(it) }) })
+
+    private enum class Kind { TEXT, INDENTED, CENTRED }
+
+    @JvmName("toPlainTextPages")
+    fun toPlainText(pages: List<Page>): String {
+        val pageLines = pages.map { page ->
+            page.lines.map { Line(it.text.replace(Regex("\\s+"), " ").trim(), it.left, it.right) }.filter { it.text.isNotEmpty() }
+        }
+        val running = runningHeaders(pageLines.map { lines -> lines.map { it.text } })
+        val lines = pageLines.flatMap { page ->
+            page.filterIndexed { i, line -> !isPageNumber(line.text, i, page.size) && key(line.text) in running == false }
         }
         if (lines.isEmpty()) return ""
-        val typical = lines.map { it.length }.sorted().let { it[it.size * 3 / 4] }
+        val typical = lines.map { it.text.length }.sorted().let { it[it.size * 3 / 4] }
+        val kinds = classify(lines, typical)
 
         val out = StringBuilder()
         var previous: String? = null
-        for (line in lines) {
+        val heading = mutableListOf<String>()
+        fun flushHeading() {
+            if (heading.isEmpty()) return
+            out.append("\n\n").append(HEADING_MARK).append(heading.joinToString(" – ")).append("\n\n")
+            heading.clear()
+            previous = null
+        }
+        for ((index, line) in lines.withIndex()) {
+            val text = line.text
+            val kind = kinds[index]
+            if (kind == Kind.CENTRED) {
+                if (!text.any { it.isLetterOrDigit() }) {
+                    flushHeading()
+                    out.append("\n\n").append(Sentences.SCENE_BREAK).append("\n\n")
+                    previous = null
+                    continue
+                }
+                if (text.length <= 70) {
+                    heading += text
+                    continue
+                }
+            }
+            flushHeading()
             val prev = previous
             when {
-                HEADING.matches(line) && line.length <= 70 -> {
-                    out.append("\n\n").append(line).append("\n\n")
+                HEADING.matches(text) && text.length <= 70 -> {
+                    out.append("\n\n").append(text).append("\n\n")
                     previous = null
                     continue
                 }
                 prev == null -> Unit
-                prev.endsWith("-") && prev.length > 1 && prev[prev.length - 2].isLetter() && line.first().isLowerCase() -> {
+                prev.endsWith("-") && prev.length > 1 && prev[prev.length - 2].isLetter() && text.first().isLowerCase() -> {
                     // "przy-" + "kład" -> "przykład"
                     out.setLength(out.length - 1)
-                    out.append(line)
-                    previous = line
+                    out.append(text)
+                    previous = text
                     continue
                 }
+                kind == Kind.INDENTED -> out.append("\n\n")
                 SENTENCE_END.containsMatchIn(prev) && prev.length < typical * 0.8 -> out.append("\n\n")
                 else -> out.append(' ')
             }
-            out.append(line)
-            previous = line
+            out.append(text)
+            previous = text
         }
+        flushHeading()
         return out.toString().replace(Regex("\n{3,}"), "\n\n").trim()
+    }
+
+    /**
+     * Where each line stands against the text block: the margins are where full lines start and end.
+     * Without positions (or too few) every line is plain text.
+     */
+    private fun classify(lines: List<Line>, typical: Int): List<Kind> {
+        val placed = lines.filter { !it.left.isNaN() && !it.right.isNaN() && it.right > it.left }
+        val full = placed.filter { it.text.length >= typical * 0.6 }
+        if (full.size < 5) return lines.map { Kind.TEXT }
+        // Most full lines are not indented: the most common start is the margin.
+        val margin = full.groupingBy { Math.round(it.left) }.eachCount().maxBy { it.value }.key.toFloat()
+        val rights = full.map { it.right }.sorted()
+        val rightMargin = rights[rights.size * 9 / 10]
+        val width = rightMargin - margin
+        if (width <= 0f) return lines.map { Kind.TEXT }
+        return lines.map { line ->
+            if (line.left.isNaN() || line.right.isNaN()) return@map Kind.TEXT
+            val off = line.left - margin
+            val gap = rightMargin - line.right
+            when {
+                off > width * 0.06f && gap > width * 0.06f && Math.abs(off - gap) < maxOf(width * 0.04f, 6f) -> Kind.CENTRED
+                off > width * 0.015f && off < width * 0.25f -> Kind.INDENTED
+                else -> Kind.TEXT
+            }
+        }
+    }
+
+    /**
+     * Page numbers sit in the first or last lines of a page. Roman ones only at the bottom: "I" at the
+     * top of a page is a chapter number.
+     */
+    private fun isPageNumber(text: String, index: Int, count: Int): Boolean {
+        val top = index < 2
+        val bottom = index >= count - 2
+        return (top || bottom) && PAGE_NUMBER.matches(text) || bottom && !top && ROMAN.matches(text)
     }
 
     /** Same line at the top or bottom of many pages (title, author, chapter name): not read out. */

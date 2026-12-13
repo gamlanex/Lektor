@@ -1,0 +1,74 @@
+package pl.caraudio.lektor.books
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** PDF lines with positions: indents, centred titles and scene breaks; and how they reach the sentences. */
+class PdfLayoutTest {
+    // A5-like page: text block from 50 to 370.
+    private fun full(t: String) = PdfText.Line(t, 50f, 370f)
+    private fun indented(t: String) = PdfText.Line(t, 64f, 370f)
+    private fun last(t: String) = PdfText.Line(t, 50f, 200f)
+    private fun centred(t: String, half: Float) = PdfText.Line(t, 210f - half, 210f + half)
+
+    private val l1 = "Marek zatrzymał się w pół kroku i nasłuchiwał, ktoś stał po drugiej"
+    private val l2 = "stronie drzwi i był tego pewien, choć nie słyszał ani jednego kroku"
+
+    private fun chapterPage() = PdfText.Page(
+        420f,
+        listOf(
+            centred("I", 4f),
+            centred("Drzwi", 20f),
+            full(l1), full(l2), last("na schodach."),
+            indented(l1), full(l2), full(l1), last("w sieni"),
+            centred("*", 3f),
+            full(l1), full(l2), last("i tyle."),
+            indented(l1), full(l2), full("koniec akapitu, który nie kończy się kropką na krótkiej linii,"), last("tak jak tutaj"),
+        ),
+    )
+
+    @Test
+    fun centredLinesMakeTitleAndBreakIndentsMakeParagraphs() {
+        val text = PdfText.toPlainText(listOf(chapterPage()))
+        assertTrue(text, text.startsWith("${PdfText.HEADING_MARK}I – Drzwi\n\n"))
+        val paragraphs = text.split("\n\n").drop(1)
+        assertEquals(text, 5, paragraphs.size)
+        assertEquals(Sentences.SCENE_BREAK, paragraphs[2])
+        assertTrue(paragraphs[1].endsWith("w sieni"))
+    }
+
+    @Test
+    fun romanChapterNumberAtTheTopIsNotAPageNumber() {
+        val book = BookParser.parseTxt(PdfText.toPlainText(listOf(chapterPage(), chapterPage())), "x")
+        assertEquals(listOf("I – Drzwi", "I – Drzwi"), book.chapters.map { it.title })
+    }
+
+    @Test
+    fun sceneBreakMarksTheNextSentenceAndIsNotRead() {
+        val book = BookParser.parseTxt(PdfText.toPlainText(listOf(chapterPage())), "x")
+        val sentences = Sentences.split(book.chapters.single().text)
+        assertFalse(sentences.any { !it.text.any(Char::isLetter) })
+        val marked = sentences.filter { it.breakBefore }
+        assertEquals(1, marked.size)
+        assertTrue(marked[0].text.startsWith("Marek"))
+    }
+
+    @Test
+    fun inlineBreakFromOlderImportsIsSplitOut() {
+        val s = Sentences.split("Coś się dopiero wydarzy. * Najważniejszy był jednak trzeci z piszących.")
+        assertEquals(2, s.size)
+        assertTrue(s[0].paragraphEnd)
+        assertTrue(s[1].breakBefore)
+        assertEquals("Najważniejszy był jednak trzeci z piszących.", s[1].text)
+    }
+
+    @Test
+    fun flagsSurviveTheFileAndOldFlagsStillRead() {
+        val s = Sentence("Tekst.", paragraphEnd = true, breakBefore = true)
+        assertEquals(s, Sentence.fromLine("${s.flag()}|${s.text}"))
+        assertEquals(Sentence("Stare.", paragraphEnd = true), Sentence.fromLine("1|Stare."))
+        assertEquals(Sentence("Stare.", paragraphEnd = false), Sentence.fromLine("0|Stare."))
+    }
+}
