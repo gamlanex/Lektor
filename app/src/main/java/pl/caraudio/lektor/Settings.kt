@@ -125,6 +125,27 @@ object Settings {
         get() = prefs.getInt("reader_font_sp", 20)
         set(value) = prefs.edit().putInt("reader_font_sp", value).apply()
 
+    /** Reader look: alignment (0 left, 1 justified), word spacing step, line spacing step, font, colours. */
+    var readerJustify: Boolean
+        get() = prefs.getBoolean("reader_justify", false)
+        set(value) = prefs.edit().putBoolean("reader_justify", value).apply()
+
+    var readerWordSpacing: Int
+        get() = prefs.getInt("reader_word_spacing", 0)
+        set(value) = prefs.edit().putInt("reader_word_spacing", value).apply()
+
+    var readerLineSpacing: Int
+        get() = prefs.getInt("reader_line_spacing", 1)
+        set(value) = prefs.edit().putInt("reader_line_spacing", value).apply()
+
+    var readerFont: Int
+        get() = prefs.getInt("reader_font", 0)
+        set(value) = prefs.edit().putInt("reader_font", value).apply()
+
+    var readerColors: Int
+        get() = prefs.getInt("reader_colors", 0)
+        set(value) = prefs.edit().putInt("reader_colors", value).apply()
+
     /** Characters sent to Google this month, as "yyyy-MM:count" (guards the free monthly allowance). */
     var googleCharsMonth: String
         get() = prefs.getString("google_chars_month", "") ?: ""
