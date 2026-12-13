@@ -34,6 +34,13 @@ object VoiceStore {
 
     data class Voice(val id: String, val label: String, val spoken: String, val sizeMb: Int)
 
+    /** Who reads own books now, for "czyta …" under the title (stored subtitles say "czyta Piper"). */
+    fun readerLabel(): String = when (current.id) {
+        GoogleTts.ID -> "czyta Google (${pl.caraudio.lektor.Settings.googleVoice})"
+        SystemVoice.ID -> "czyta głos systemowy"
+        else -> "czyta Piper"
+    }
+
     /** Picked by the user after listening (2026-12-12); darkman was rejected (foreign accent). */
     val VOICES = listOf(
         Voice("pl_PL-bass-high", "Męski (Bass)", "męski", 110),

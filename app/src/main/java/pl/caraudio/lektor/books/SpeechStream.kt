@@ -12,7 +12,16 @@ import kotlin.math.min
 interface Synth {
     val sampleRate: Int
     fun generate(text: String, threads: Int): FloatArray
+
+    /** Sentence [i] of the book and the pause after it; a voice may read it together with its neighbours. */
+    fun generateAt(sentences: List<Sentence>, i: Int, threads: Int): Piece {
+        val s = sentences[i]
+        return Piece(generate(s.text, threads), if (s.paragraphEnd) SpeechStream.PARAGRAPH_PAUSE_MS else SpeechStream.SENTENCE_PAUSE_MS)
+    }
 }
+
+/** Audio of one sentence and the silence to put after it. */
+class Piece(val samples: FloatArray, val pauseMs: Int)
 
 /** A reading voice for own books, loaded once and released when another one is chosen. */
 interface ReadingVoice : Closeable {
@@ -79,9 +88,8 @@ class SpeechStream(
                 val threads = if (written < burstBytes || waitingReader) burstThreads else normalThreads
                 lastThreads = threads
                 val sentence = sentences[i]
-                val samples = synth.generate(sentence.text, threads)
-                val pauseMs = if (sentence.paragraphEnd) PARAGRAPH_PAUSE_MS else SENTENCE_PAUSE_MS
-                val bytes = pcm16(samples, (sampleRate * pauseMs / 1000).toInt())
+                val piece = synth.generateAt(sentences, i, threads)
+                val bytes = pcm16(piece.samples, (sampleRate * piece.pauseMs / 1000).toInt())
                 synchronized(lock) {
                     if (closed) return
                     raf.seek(written)

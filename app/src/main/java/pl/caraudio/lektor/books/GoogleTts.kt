@@ -68,9 +68,15 @@ object GoogleTts {
 
     val hasKey: Boolean get() = Settings.googleTtsKey.isNotBlank()
 
-    /** Name of the reader as now chosen (voice + pace): its cache folder and timing file. */
+    /** Name of the reader as now chosen (voice + pace): its cache folder and timing file ("-p": read by paragraphs). */
     fun key(voice: String = Settings.googleVoice, rate: Float = Settings.googleRate) =
-        "$ID-$voice-${Math.round(rate * 100)}"
+        "$ID-$voice-${Math.round(rate * 100)}-p"
+
+    /** Recordings made sentence by sentence (before 2026-12-13) are not used any more. */
+    private fun dropOldCache() {
+        File(appContext.filesDir, "tts_cache").listFiles()?.filter { it.isDirectory && !it.name.endsWith("-p") }
+            ?.forEach { it.deleteRecursively() }
+    }
 
     private fun cacheDir(key: String) = File(appContext.filesDir, "tts_cache/$key")
 
@@ -219,7 +225,7 @@ object GoogleTts {
 
     // --- whole books -------------------------------------------------------------------------
 
-    /** Book id -> share of its sentences ready in the current Google voice (0..1). */
+    /** Book id -> share of its text ready in the current Google voice (0..1). */
     private val _ready = MutableStateFlow<Map<String, Float>>(emptyMap())
     val ready: StateFlow<Map<String, Float>> = _ready
 
@@ -235,21 +241,24 @@ object GoogleTts {
         val data = runCatching { OwnBooks.load(bookId) }.getOrNull() ?: return
         val key = key()
         val total = data.sentences.size.coerceAtLeast(1)
-        val done = data.sentences.count { isCached(key, it.text) }
+        val done = Paragraphs.groups(data.sentences).filter { isCached(key, Paragraphs.text(data.sentences, it)) }.sumOf { it.count() }
         _ready.update { it + (bookId to done.toFloat() / total) }
     }
 
     /** Recounts every own book (after start or a change of the Google voice); off the main thread. */
     fun refreshAll() {
         if (!::appContext.isInitialized) return
+        dropOldCache()
         OwnBooks.entries.value.forEach { refreshReady(OwnBooks.bookId(it.id)) }
     }
+
+    private fun groupFiles(data: OwnBookData, key: String) =
+        Paragraphs.groups(data.sentences).map { fileFor(key, Paragraphs.text(data.sentences, it)) }
 
     /** Bytes the recordings of [bookId] take in the current voice. */
     fun sizeBytes(bookId: String): Long {
         val data = runCatching { OwnBooks.load(bookId) }.getOrNull() ?: return 0
-        val key = key()
-        return data.sentences.map { fileFor(key, it.text) }.distinct().sumOf { it.length() }
+        return groupFiles(data, key()).distinct().sumOf { it.length() }
     }
 
     /**
@@ -269,14 +278,15 @@ object GoogleTts {
                 val key = key(voice, rate)
                 val total = data.sentences.size.coerceAtLeast(1)
                 var done = 0
-                for (s in data.sentences) {
+                for ((n, group) in Paragraphs.groups(data.sentences).withIndex()) {
                     if (stop.get() || key != key()) break
                     if (wifiOnly && Offline.onMeteredNetwork(appContext)) break
-                    if (!isCached(key, s.text)) {
-                        if (samples(key, voice, rate, s.text) == null) break
+                    val text = Paragraphs.text(data.sentences, group)
+                    if (!isCached(key, text)) {
+                        if (samples(key, voice, rate, text) == null) break
                     }
-                    done++
-                    if (done % 10 == 0 || done == total) _ready.update { it + (bookId to done.toFloat() / total) }
+                    done += group.count()
+                    if (n % 5 == 0 || done == total) _ready.update { it + (bookId to done.toFloat() / total) }
                 }
                 Log.i(TAG, "Google TTS book $bookId: $done/$total ready")
             } catch (e: Exception) {
@@ -297,8 +307,7 @@ object GoogleTts {
     fun delete(bookId: String) {
         stop(bookId)
         val data = runCatching { OwnBooks.load(bookId) }.getOrNull() ?: return
-        val key = key()
-        data.sentences.forEach { fileFor(key, it.text).delete() }
+        groupFiles(data, key()).forEach { it.delete() }
         _ready.update { it + (bookId to 0f) }
     }
 }
@@ -317,27 +326,66 @@ class GoogleVoice(private val context: Context) : ReadingVoice {
     @Synchronized
     private fun fallback(): Synth? = (fallback ?: runCatching { SystemVoice(context) }.getOrNull()?.also { fallback = it })?.asSynth()
 
+    // The paragraph read last, already cut into its sentences (the next ones come from it).
+    private var lastGroup: IntRange? = null
+    private var lastSentences: List<Sentence>? = null
+    private var lastPieces: List<FloatArray> = emptyList()
+
     override fun asSynth(): Synth = object : Synth {
         override val sampleRate: Int get() = GoogleTts.SAMPLE_RATE
-        override fun generate(text: String, threads: Int): FloatArray {
-            while (true) {
-                GoogleTts.samples(name, voice, rate, text)?.let { return it }
-                if (!GoogleTts.hasKey || !GoogleTts.withinLimit(text.length)) break
-                // No signal (a tunnel): wait while enough is made ahead; the backup voice reads only
-                // when the made part is running out, so it does not fill the whole reserve.
-                val ahead = BookAudio.bufferAheadMs() ?: break
-                if (ahead < WAIT_WHILE_AHEAD_MS) break
-                try {
-                    Thread.sleep(3_000)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw java.io.InterruptedIOException("Google voice wait cancelled")
-                }
+
+        override fun generateAt(sentences: List<Sentence>, i: Int, threads: Int): Piece {
+            val group = Paragraphs.groupOf(sentences, i)
+            val s = sentences[i]
+            val pause = when {
+                i < group.last -> 0 // Google's own pause between sentences is kept
+                s.paragraphEnd -> SpeechStream.PARAGRAPH_PAUSE_MS
+                else -> SpeechStream.SENTENCE_PAUSE_MS
             }
-            val f = fallback() ?: throw IOException("Brak zasięgu i głosu zapasowego")
-            val s = f.generate(text, threads)
-            return if (f.sampleRate == GoogleTts.SAMPLE_RATE) s else SystemVoice.resample(s, f.sampleRate, GoogleTts.SAMPLE_RATE)
+            synchronized(this@GoogleVoice) {
+                if (lastGroup == group && lastSentences === sentences) return Piece(lastPieces[i - group.first], pause)
+            }
+            val text = Paragraphs.text(sentences, group)
+            val whole = fetchOrWait(text)
+            if (whole == null) {
+                // No Google now: the backup voice reads this sentence alone, with a normal pause.
+                return Piece(backup(s.text, threads), if (s.paragraphEnd) SpeechStream.PARAGRAPH_PAUSE_MS else SpeechStream.SENTENCE_PAUSE_MS)
+            }
+            val pieces = Paragraphs.split(whole, group.map { sentences[it].text.length }, GoogleTts.SAMPLE_RATE)
+            synchronized(this@GoogleVoice) {
+                lastGroup = group
+                lastSentences = sentences
+                lastPieces = pieces
+            }
+            return Piece(pieces[i - group.first], pause)
         }
+
+        override fun generate(text: String, threads: Int): FloatArray = fetchOrWait(text) ?: backup(text, threads)
+    }
+
+    /** Google's audio for [text], waiting out a short gap in signal while enough is made ahead; null = read it otherwise. */
+    private fun fetchOrWait(text: String): FloatArray? {
+        while (true) {
+            GoogleTts.samples(name, voice, rate, text)?.let { return it }
+            if (!GoogleTts.hasKey || !GoogleTts.withinLimit(text.length)) break
+            // No signal (a tunnel): wait while enough is made ahead; the backup voice reads only
+            // when the made part is running out, so it does not fill the whole reserve.
+            val ahead = BookAudio.bufferAheadMs() ?: break
+            if (ahead < WAIT_WHILE_AHEAD_MS) break
+            try {
+                Thread.sleep(3_000)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw java.io.InterruptedIOException("Google voice wait cancelled")
+            }
+        }
+        return null
+    }
+
+    private fun backup(text: String, threads: Int): FloatArray {
+        val f = fallback() ?: throw IOException("Brak zasięgu i głosu zapasowego")
+        val s = f.generate(text, threads)
+        return if (f.sampleRate == GoogleTts.SAMPLE_RATE) s else SystemVoice.resample(s, f.sampleRate, GoogleTts.SAMPLE_RATE)
     }
 
     override fun close() {

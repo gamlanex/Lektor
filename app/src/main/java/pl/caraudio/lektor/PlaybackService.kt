@@ -2512,7 +2512,8 @@ class PlaybackService : MediaLibraryService() {
      * [streamUrl] is set only when actually playing; browse items of YouTube entries carry no URI.
      * [group] puts the item under a heading in Android Auto. Progress is shown as a bar on the tile.
      */
-    private fun playable(e: Entry, number: Int?, streamUrl: String? = null, group: String? = null): MediaItem {
+    private fun playable(entry: Entry, number: Int?, streamUrl: String? = null, group: String? = null): MediaItem {
+        val e = if (OwnBooks.isOwn(entry.id)) entry.copy(subtitle = entry.subtitle.replace("czyta Piper", VoiceStore.readerLabel())) else entry
         val youTube = YouTube.isYouTube(e)
         val uri = streamUrl ?: if (youTube) null else e.uri.ifEmpty { null }
         val extras = Bundle().apply {
