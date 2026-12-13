@@ -679,6 +679,8 @@ fun LektorScreen(controller: MediaController?) {
                                 },
                             )
                         },
+                        positionMs = player?.positionMs,
+                        onTogglePlay = { controller?.let { if (it.isPlaying) it.pause() else it.play() } },
                     )
                 } else if (tab == Tab.CHAT) {
                     ChatModelChip()

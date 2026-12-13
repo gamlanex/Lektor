@@ -135,6 +135,25 @@ object BookAudio {
         return stream to base
     }
 
+    /** A book's text and timeline in the current voice, for the reader (position <-> sentence). */
+    class ReaderView(val data: OwnBookData, private val timeline: BookTimeline, private val bytesPerSecond: Long) {
+        fun sentenceAtMs(ms: Long): Int = timeline.sentenceAt(ms.coerceAtLeast(0) * bytesPerSecond / 1000)
+        fun startMs(index: Int): Long = timeline.startByte(index) * 1000 / bytesPerSecond
+    }
+
+    /**
+     * For the reader: the live timeline of the book being read aloud, or for another book one loaded just
+     * to look at (the stream of the book playing is left alone). Off the main thread.
+     */
+    @Synchronized
+    fun readerView(bookId: String): ReaderView {
+        val v = voice()
+        val bytesPerSecond = v.sampleRate * 2L
+        sessions[bookId]?.let { return ReaderView(it.data, it.timeline, bytesPerSecond) }
+        val data = OwnBooks.load(bookId)
+        return ReaderView(data, BookTimeline.load(data, File(OwnBooks.dir(bookId), "durations-${v.name}.bin"), bytesPerSecond), bytesPerSecond)
+    }
+
     /** Chapter of the sentence at [positionMs] (for "Rozdział 3" on screen). */
     fun chapterAt(bookId: String, positionMs: Long): OwnChapter? = runCatching {
         val s = session(bookId)

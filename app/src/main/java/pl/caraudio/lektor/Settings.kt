@@ -120,6 +120,11 @@ object Settings {
         get() = prefs.getFloat("google_rate", 1.0f)
         set(value) = prefs.edit().putFloat("google_rate", value).apply()
 
+    /** Letter size in the book reader (sp). */
+    var readerFontSp: Int
+        get() = prefs.getInt("reader_font_sp", 20)
+        set(value) = prefs.edit().putInt("reader_font_sp", value).apply()
+
     /** Characters sent to Google this month, as "yyyy-MM:count" (guards the free monthly allowance). */
     var googleCharsMonth: String
         get() = prefs.getString("google_chars_month", "") ?: ""

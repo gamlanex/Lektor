@@ -78,9 +78,23 @@ fun OwnBooksPage(
     isPlaying: Boolean,
     onPlay: (Entry) -> Unit,
     onPlayAt: (Entry, Long) -> Unit,
+    positionMs: Long? = null,
+    onTogglePlay: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var readerOf by remember { mutableStateOf<Entry?>(null) }
+    readerOf?.let { e ->
+        BookReader(
+            entry = e,
+            playing = playingId == e.id,
+            isPlaying = isPlaying,
+            positionMs = positionMs,
+            onPlayAt = { ms -> onPlayAt(e, ms) },
+            onTogglePlay = onTogglePlay,
+            onClose = { readerOf = null },
+        )
+    }
     val books by OwnBooks.entries.collectAsStateWithLifecycle()
     val voiceStates by VoiceStore.states.collectAsStateWithLifecycle()
     val voice = voiceStates[VoiceStore.current.id] ?: VoiceStore.State.Missing
@@ -225,6 +239,9 @@ fun OwnBooksPage(
                                 )
                             }
                             if (googleOn) GoogleReadiness(googleReady[OwnBooks.bookId(e.id)], OwnBooks.bookId(e.id) in googleBusy)
+                        }
+                        IconButton(onClick = { readerOf = e }) {
+                            Icon(Icons.Rounded.AutoStories, "Czytaj tekst", tint = LektorColors.Books)
                         }
                         IconButton(onClick = { if (voice is VoiceStore.State.Ready) chaptersOf = e else askVoice = true }) {
                             Icon(Icons.Rounded.FormatListBulleted, "Rozdziały", tint = LektorColors.TextDim)
