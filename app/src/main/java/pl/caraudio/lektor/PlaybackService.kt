@@ -98,8 +98,6 @@ class PlaybackService : MediaLibraryService() {
         const val EXTRA_SYSTEM_RATE = "system_rate"
         const val EXTRA_GOOGLE_VOICE = "google_voice"
         const val EXTRA_GOOGLE_RATE = "google_rate"
-        const val EXTRA_PIPER_CLARITY = "piper_clarity"
-        const val EXTRA_PIPER_RATE = "piper_rate"
 
         /** Short phrases that end a chat conversation. */
         private val CHAT_END = Regex("^\\s*((ok|okej|okay|dobra|dobrze|super|no)[,.!]?\\s+)?(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
@@ -470,9 +468,7 @@ class PlaybackService : MediaLibraryService() {
                     val systemRate = args.getFloat(EXTRA_SYSTEM_RATE, Settings.systemVoiceRate)
                     val googleVoice = args.getString(EXTRA_GOOGLE_VOICE) ?: Settings.googleVoice
                     val googleRate = args.getFloat(EXTRA_GOOGLE_RATE, Settings.googleRate)
-                    val piperClarity = args.getInt(EXTRA_PIPER_CLARITY, Settings.piperClarity)
-                    val piperRate = args.getFloat(EXTRA_PIPER_RATE, Settings.piperRate)
-                    scope.launch { switchBookVoice(v, systemVoice, systemRate, googleVoice, googleRate, piperClarity, piperRate) }
+                    scope.launch { switchBookVoice(v, systemVoice, systemRate, googleVoice, googleRate) }
                 }
                 // During a conversation the mic button continues it (interrupting the answer); otherwise a search.
                 ACTION_TALK -> requestListen(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT, "Mic button")
@@ -2132,8 +2128,6 @@ class PlaybackService : MediaLibraryService() {
         systemRate: Float = Settings.systemVoiceRate,
         googleVoice: String = Settings.googleVoice,
         googleRate: Float = Settings.googleRate,
-        piperClarity: Int = Settings.piperClarity,
-        piperRate: Float = Settings.piperRate,
     ): String {
         val voice = VoiceStore.voice(voiceId)
         if (!VoiceStore.isReady(voice.id)) {
@@ -2145,7 +2139,7 @@ class PlaybackService : MediaLibraryService() {
         val optionsChanged = when (voice.id) {
             SystemVoice.ID -> systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate
             GoogleTts.ID -> googleVoice != Settings.googleVoice || googleRate != Settings.googleRate
-            else -> piperClarity != Settings.piperClarity || piperRate != Settings.piperRate
+            else -> false
         }
         if (Settings.bookVoice == voice.id && !optionsChanged) return "Już czyta głos ${voice.spoken}."
         val playingOwn = player.currentMediaItem?.mediaId?.takeIf { OwnBooks.isOwn(it) }
@@ -2167,8 +2161,6 @@ class PlaybackService : MediaLibraryService() {
             Settings.systemVoiceRate = systemRate
             Settings.googleVoice = googleVoice
             Settings.googleRate = googleRate
-            Settings.piperClarity = piperClarity
-            Settings.piperRate = piperRate
             BookAudio.release()
             if (voice.id == GoogleTts.ID) GoogleTts.refreshAll()
             Bookmarks.move(

@@ -70,7 +70,7 @@ object BookAudio {
     fun wantedKey(): String = when (val wanted = VoiceStore.current.id) {
         SystemVoice.ID -> SystemVoice.key()
         GoogleTts.ID -> GoogleTts.key()
-        else -> PiperVoice.key(wanted)
+        else -> wanted
     }
 
     fun sampleRate(): Int = voice().sampleRate
