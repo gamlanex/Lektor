@@ -189,7 +189,7 @@ fun BookReader(
                 v == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = page.accent)
                 }
-                else -> ReaderText(entry, v, playing, positionMs, look, page, onPlayAt)
+                else -> ReaderText(entry, v, playing, playing && isPlaying, positionMs, look, page, onPlayAt)
             }
         }
         if (showLook) {
@@ -256,6 +256,7 @@ private fun ReaderText(
     entry: Entry,
     view: BookAudio.ReaderView,
     playing: Boolean,
+    speaking: Boolean, // this book is playing right now (not paused)
     positionMs: Long?,
     look: ReaderLook,
     page: PageColors,
@@ -305,6 +306,8 @@ private fun ReaderText(
             }
         }
     }
+    // Starting or resuming the voice (here, in the car or the notification) goes back to the sentence read.
+    LaunchedEffect(speaking) { if (speaking) follow = true }
     // Keep the paragraph being read in the upper part of the screen (scrolls only when it changes).
     val targetRow = if (current in rowOf.indices) rowOf[current] else -1
     LaunchedEffect(targetRow, follow) {
@@ -366,7 +369,8 @@ private fun ReaderText(
                 }
             }
         }
-        if (!follow && targetRow >= 0) {
+        // Only while the voice reads: with it paused the text is simply read by hand, nothing to go back to.
+        if (speaking && !follow && targetRow >= 0) {
             Surface(
                 onClick = { follow = true; scope.launch { listState.animateScrollToItem(targetRow, -120) } },
                 shape = RoundedCornerShape(50),
