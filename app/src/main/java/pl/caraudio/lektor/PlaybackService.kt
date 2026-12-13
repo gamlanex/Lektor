@@ -24,6 +24,7 @@ import pl.caraudio.lektor.books.BookAudio
 import pl.caraudio.lektor.books.OwnBooks
 import pl.caraudio.lektor.books.RoutingDataSource
 import pl.caraudio.lektor.books.SystemVoice
+import pl.caraudio.lektor.books.GoogleTts
 import pl.caraudio.lektor.books.VoiceStore
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -95,6 +96,8 @@ class PlaybackService : MediaLibraryService() {
         /** With [ACTION_BOOK_VOICE]: engine voice ("" = default) and pace of the system reader. */
         const val EXTRA_SYSTEM_VOICE = "system_voice"
         const val EXTRA_SYSTEM_RATE = "system_rate"
+        const val EXTRA_GOOGLE_VOICE = "google_voice"
+        const val EXTRA_GOOGLE_RATE = "google_rate"
 
         /** Short phrases that end a chat conversation. */
         private val CHAT_END = Regex("^\\s*((ok|okej|okay|dobra|dobrze|super|no)[,.!]?\\s+)?(dzięki|dziękuję|dzieki|dziekuje|koniec|wystarczy|to wszystko|zakończ|zakoncz|na razie)\\b", RegexOption.IGNORE_CASE)
@@ -245,6 +248,8 @@ class PlaybackService : MediaLibraryService() {
         Offline.init(this)
         // Own books ("lektorbook://") are read aloud live by Piper; everything else goes through the cache.
         OwnBooks.init(this)
+        GoogleTts.init(this)
+        scope.launch(Dispatchers.IO) { if (Settings.bookVoice == GoogleTts.ID) GoogleTts.refreshAll() }
         BookAudio.init(this)
         VoiceStore.refresh(this)
         val dataSource = RoutingDataSource.Factory(MediaCache.dataSourceFactory())
@@ -327,7 +332,9 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             // Progress counts only roughly (like the phone list), so the car list is not redrawn every few seconds.
             val progress = Positions.changes.map { it / 12 }.distinctUntilChanged()
-            combine(OwnBooks.entries, VoiceStore.states, progress) { books, _, _ -> books.size }.collect {
+            // Google readiness in whole tens of percent, for "Google 40%" / "gotowa offline".
+            val google = GoogleTts.ready.map { m -> m.mapValues { (it.value * 10).toInt() } }.distinctUntilChanged()
+            combine(OwnBooks.entries, VoiceStore.states, progress, google) { books, _, _, _ -> books.size }.collect {
                 session.notifyChildrenChanged(OWN_BOOKS, it + 1, null)
             }
         }
@@ -459,7 +466,9 @@ class PlaybackService : MediaLibraryService() {
                 ACTION_BOOK_VOICE -> args.getString(EXTRA_VOICE)?.let { v ->
                     val systemVoice = if (args.containsKey(EXTRA_SYSTEM_VOICE)) args.getString(EXTRA_SYSTEM_VOICE)?.ifEmpty { null } else Settings.systemVoiceName
                     val systemRate = args.getFloat(EXTRA_SYSTEM_RATE, Settings.systemVoiceRate)
-                    scope.launch { switchBookVoice(v, systemVoice, systemRate) }
+                    val googleVoice = args.getString(EXTRA_GOOGLE_VOICE) ?: Settings.googleVoice
+                    val googleRate = args.getFloat(EXTRA_GOOGLE_RATE, Settings.googleRate)
+                    scope.launch { switchBookVoice(v, systemVoice, systemRate, googleVoice, googleRate) }
                 }
                 // During a conversation the mic button continues it (interrupting the answer); otherwise a search.
                 ACTION_TALK -> requestListen(if (voiceOnScreen()) voiceMode else VoiceMode.ASSISTANT, "Mic button")
@@ -1601,6 +1610,7 @@ class PlaybackService : MediaLibraryService() {
                     VoiceCommands.VoiceKind.MALE -> VoiceStore.voice("pl_PL-bass-high")
                     VoiceCommands.VoiceKind.FEMALE -> VoiceStore.voice("pl_PL-gosia-medium")
                     VoiceCommands.VoiceKind.SYSTEM -> VoiceStore.voice(SystemVoice.ID)
+                    VoiceCommands.VoiceKind.GOOGLE -> VoiceStore.voice(GoogleTts.ID)
                     // "zmień głos": the next voice on the list that is on the phone.
                     null -> {
                         val ready = VoiceStore.VOICES.filter { VoiceStore.isReady(it.id) }
@@ -2116,6 +2126,8 @@ class PlaybackService : MediaLibraryService() {
         voiceId: String,
         systemVoice: String? = Settings.systemVoiceName,
         systemRate: Float = Settings.systemVoiceRate,
+        googleVoice: String = Settings.googleVoice,
+        googleRate: Float = Settings.googleRate,
     ): String {
         val voice = VoiceStore.voice(voiceId)
         if (!VoiceStore.isReady(voice.id)) {
@@ -2123,8 +2135,13 @@ class PlaybackService : MediaLibraryService() {
             VoiceStore.download(this, voice.id)
             return "Pobieram głos ${voice.spoken}, to potrwa chwilę. Potem przełącz jeszcze raz."
         }
-        val systemChanged = systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate
-        if (Settings.bookVoice == voice.id && !(voice.id == SystemVoice.ID && systemChanged)) return "Już czyta głos ${voice.spoken}."
+        if (voice.id == GoogleTts.ID && !GoogleTts.hasKey) return "Głos Google wymaga klucza – wpisz go w ustawieniach."
+        val optionsChanged = when (voice.id) {
+            SystemVoice.ID -> systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate
+            GoogleTts.ID -> googleVoice != Settings.googleVoice || googleRate != Settings.googleRate
+            else -> false
+        }
+        if (Settings.bookVoice == voice.id && !optionsChanged) return "Już czyta głos ${voice.spoken}."
         val playingOwn = player.currentMediaItem?.mediaId?.takeIf { OwnBooks.isOwn(it) }
         val ownId = playingOwn ?: previousId?.takeIf { OwnBooks.isOwn(it) }
         val oldPosition = if (playingOwn != null) player.currentPosition else ownId?.let { Positions.get(it) } ?: 0L
@@ -2142,7 +2159,10 @@ class PlaybackService : MediaLibraryService() {
             Settings.bookVoice = voice.id
             Settings.systemVoiceName = systemVoice
             Settings.systemVoiceRate = systemRate
+            Settings.googleVoice = googleVoice
+            Settings.googleRate = googleRate
             BookAudio.release()
+            if (voice.id == GoogleTts.ID) GoogleTts.refreshAll()
             Bookmarks.move(
                 markSentences.mapNotNull { (m, i) ->
                     runCatching { m to BookAudio.startMsOfSentence(OwnBooks.bookId(m.bookId), i) }.getOrNull()
@@ -2151,7 +2171,7 @@ class PlaybackService : MediaLibraryService() {
             if (ownId == null || index == null) null
             else runCatching { BookAudio.startMsOfSentence(OwnBooks.bookId(ownId), index) }.getOrNull()
         }
-        Diag.log("Book voice: ${if (voice.id == SystemVoice.ID) SystemVoice.key() else voice.id} (${ownId ?: "no own book"} ${oldPosition / 1000}s -> ${newPosition?.div(1000)}s)")
+        Diag.log("Book voice: ${BookAudio.wantedKey()} (${ownId ?: "no own book"} ${oldPosition / 1000}s -> ${newPosition?.div(1000)}s)")
         if (ownId != null && newPosition != null) {
             Positions.save(ownId, newPosition, 0)
             lastSeekAt = System.currentTimeMillis()
@@ -2451,8 +2471,17 @@ class PlaybackService : MediaLibraryService() {
     private fun ownBookItems(): List<MediaItem> {
         val books = Library.visible(OwnBooks.entries.value, null)
         if (books.isEmpty()) return listOf(infoItem("own:info", "Brak własnych książek", "Dodaj EPUB, TXT lub PDF w telefonie (zakładka Książki)"))
+        val google = Settings.bookVoice == GoogleTts.ID
         val items = books.mapIndexed { i, e ->
-            playable(e, i + 1, group = if (Positions.get(e.id) > 0) "Słuchane teraz" else "Do posłuchania")
+            // With the Google reader the driver sees whether the book plays without signal.
+            val ready = if (google) GoogleTts.ready.value[OwnBooks.bookId(e.id)] else null
+            val shown = when {
+                ready == null -> e
+                ready >= 0.999f -> e.copy(subtitle = "${e.subtitle} · gotowa offline")
+                ready > 0f -> e.copy(subtitle = "${e.subtitle} · Google ${(ready * 100).toInt()}%")
+                else -> e
+            }
+            playable(shown, i + 1, group = if (Positions.get(e.id) > 0) "Słuchane teraz" else "Do posłuchania")
         }
         if (!VoiceStore.isReady()) {
             return listOf(infoItem("own:info", "Głos lektora nie jest pobrany", "Pobierz go w telefonie: Ustawienia, Głos lektora")) + items

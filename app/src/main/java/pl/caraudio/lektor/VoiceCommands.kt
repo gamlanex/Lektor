@@ -36,12 +36,13 @@ object VoiceCommands {
     /** "głos kobiecy", "lektor męski", "głos systemowy", "zmień głos" (kind == null: the next one). */
     data class BookVoice(val kind: VoiceKind?) : Command
 
-    enum class VoiceKind { FEMALE, MALE, SYSTEM }
+    enum class VoiceKind { FEMALE, MALE, SYSTEM, GOOGLE }
 
     private val FEMALE_WORDS = listOf("kobiec", "damsk", "kobiet", "gosi", "żeńsk", "lektork")
     private val MALE_WORDS = listOf("męsk", "mężczyzn", "bass", "basow", "facet")
     private val CHANGE_WORDS = listOf("zmień", "zmien", "przełącz", "inn", "drug", "następn", "kolejn", "nowy")
-    private val SYSTEM_WORDS = listOf("systemow", "google", "android", "zapasow", "telefon")
+    private val SYSTEM_WORDS = listOf("systemow", "android", "zapasow", "telefon")
+    private val GOOGLE_WORDS = listOf("googl", "gugl", "chmur", "internet", "sieci")
 
     private val RECAP_PHRASES = listOf("przypomnij", "co było", "co się działo", "o czym była", "o czym jest", "streść", "streszcz")
     private val QUESTION_STARTS = listOf("kim jest", "kim był", "kim była", "kto to", "kto jest", "gdzie oni", "gdzie jest", "dlaczego")
@@ -98,7 +99,9 @@ object VoiceCommands {
             val female = words.any { w -> FEMALE_WORDS.any { w.startsWith(it) } }
             val male = words.any { w -> MALE_WORDS.any { w.startsWith(it) } }
             val system = words.any { w -> SYSTEM_WORDS.any { w.startsWith(it) } }
+            val google = words.any { w -> GOOGLE_WORDS.any { w.startsWith(it) } }
             when {
+                google -> return BookVoice(VoiceKind.GOOGLE)
                 system -> return BookVoice(VoiceKind.SYSTEM)
                 female && !male -> return BookVoice(VoiceKind.FEMALE)
                 male && !female -> return BookVoice(VoiceKind.MALE)

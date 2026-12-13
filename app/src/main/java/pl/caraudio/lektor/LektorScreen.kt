@@ -390,7 +390,7 @@ fun LektorScreen(controller: MediaController?) {
                 aiOn = Settings.hasApiKey
                 showSettings = false
             },
-            onBookVoice = { id, systemVoice, systemRate ->
+            onBookVoice = { id, systemVoice, systemRate, googleVoice, googleRate ->
                 // The service switches (and keeps the place of a book playing now).
                 val c = currentController
                 if (c != null) {
@@ -400,12 +400,16 @@ fun LektorScreen(controller: MediaController?) {
                             putString(PlaybackService.EXTRA_VOICE, id)
                             putString(PlaybackService.EXTRA_SYSTEM_VOICE, systemVoice ?: "")
                             putFloat(PlaybackService.EXTRA_SYSTEM_RATE, systemRate)
+                            putString(PlaybackService.EXTRA_GOOGLE_VOICE, googleVoice)
+                            putFloat(PlaybackService.EXTRA_GOOGLE_RATE, googleRate)
                         },
                     )
                 } else {
                     Settings.bookVoice = id
                     Settings.systemVoiceName = systemVoice
                     Settings.systemVoiceRate = systemRate
+                    Settings.googleVoice = googleVoice
+                    Settings.googleRate = googleRate
                 }
             },
         )
@@ -735,10 +739,18 @@ fun LektorScreen(controller: MediaController?) {
 /** AI provider, API keys and OpenAI model. Keys are stored only on this phone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit, onBookVoice: (String, String?, Float) -> Unit) {
+private fun SettingsDialog(
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    onBookVoice: (String, String?, Float, String, Float) -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var bookVoice by remember { mutableStateOf(Settings.bookVoice) }
     var systemVoice by remember { mutableStateOf(Settings.systemVoiceName) }
     var systemRate by remember { mutableStateOf(Settings.systemVoiceRate) }
+    var googleKey by remember { mutableStateOf(Settings.googleTtsKey) }
+    var googleVoice by remember { mutableStateOf(Settings.googleVoice) }
+    var googleRate by remember { mutableStateOf(Settings.googleRate) }
     var provider by remember { mutableStateOf(Settings.provider) }
     var openAiKey by remember { mutableStateOf(Settings.openAiKey) }
     var anthropicKey by remember { mutableStateOf(Settings.anthropicKey) }
@@ -911,6 +923,10 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit, onBookVoic
                     systemVoice = systemVoice,
                     systemRate = systemRate,
                     onSystem = { v, r -> systemVoice = v; systemRate = r },
+                    googleKey = googleKey,
+                    googleVoice = googleVoice,
+                    googleRate = googleRate,
+                    onGoogle = { k, v, r -> googleKey = k; googleVoice = v; googleRate = r },
                 )
             }
         },
@@ -927,8 +943,12 @@ private fun SettingsDialog(onDismiss: () -> Unit, onSave: () -> Unit, onBookVoic
                 Settings.wifiOnly = wifiOnly
                 Settings.cacheLimitGb = cacheLimitGb
                 Settings.bargeIn = bargeIn
-                if (bookVoice != Settings.bookVoice || systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate) {
-                    onBookVoice(bookVoice, systemVoice, systemRate)
+                Settings.googleTtsKey = googleKey
+                pl.caraudio.lektor.books.VoiceStore.refresh(context)
+                if (bookVoice != Settings.bookVoice || systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate ||
+                    googleVoice != Settings.googleVoice || googleRate != Settings.googleRate
+                ) {
+                    onBookVoice(bookVoice, systemVoice, systemRate, googleVoice, googleRate)
                 }
                 onSave()
             }) { Text("Zapisz") }

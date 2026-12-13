@@ -17,6 +17,7 @@ object BookAudio {
 
     /** Generation runs at most this far ahead of what the player asked for (the player is throttled too). */
     private const val STREAM_AHEAD_MS = 30_000L
+    private const val GOOGLE_AHEAD_MS = 20 * 60_000L
 
     private lateinit var appContext: Context
     private var voice: ReadingVoice? = null
@@ -41,14 +42,35 @@ object BookAudio {
     @Synchronized
     private fun voice(): ReadingVoice {
         val wanted = VoiceStore.current.id
-        val key = if (wanted == SystemVoice.ID) SystemVoice.key() else wanted
+        val key = wantedKey()
         voice?.let { if (it.name == key) return it }
         // Another voice was chosen: its timing differs, so the timelines start over too.
         release()
         if (wanted == SystemVoice.ID) return SystemVoice(appContext).also { voice = it }
+        if (wanted == GoogleTts.ID) return GoogleVoice(appContext).also { voice = it }
         val dir = VoiceStore.dir(appContext, wanted)
         if (!PiperVoice.isInstalled(dir)) throw java.io.IOException("Głos lektora nie jest pobrany")
         return PiperVoice(dir).also { voice = it }
+    }
+
+    // The stream being read now, for [bufferAheadMs] (read without the lock: a stream's own
+    // generating thread asks, while streamFor may hold the lock waiting for that thread).
+    @Volatile private var active: SpeechStream? = null
+    @Volatile private var activeBase = 0L
+    @Volatile private var activeBytesPerSecond = 1L
+
+    /** How much audio is made ahead of what is playing, or null when no stream is being read. */
+    fun bufferAheadMs(): Long? {
+        val s = active?.takeUnless { it.isClosed } ?: return null
+        val playhead = playheadMs.takeIf { it >= 0 } ?: return null
+        return (activeBase + s.progress.first) * 1000 / activeBytesPerSecond - playhead
+    }
+
+    /** Name of the reader as now chosen in Settings (voice and its options). */
+    fun wantedKey(): String = when (val wanted = VoiceStore.current.id) {
+        SystemVoice.ID -> SystemVoice.key()
+        GoogleTts.ID -> GoogleTts.key()
+        else -> wanted
     }
 
     fun sampleRate(): Int = voice().sampleRate
@@ -90,12 +112,16 @@ object BookAudio {
         val index = s.timeline.sentenceAt(position)
         val base = s.timeline.startByte(index)
         Log.i(TAG, "Own book $bookId: reading from sentence $index of ${s.timeline.size} (${base / bytesPerSecond}s)")
+        val google = voice is GoogleVoice
+        // Google on Wi-Fi: the whole book is fetched in the background (and kept).
+        if (google && !pl.caraudio.lektor.Offline.onMeteredNetwork(appContext)) GoogleTts.download(bookId, wifiOnly = true)
         val stream = SpeechStream(
             voice().asSynth(),
             s.data.sentences,
             index,
             File(appContext.cacheDir, "own_book_$bookId.pcm"),
-            aheadMs = STREAM_AHEAD_MS,
+            // Google over mobile data: a chapter's worth ahead, so a tunnel does not stop the book.
+            aheadMs = if (google) GOOGLE_AHEAD_MS else STREAM_AHEAD_MS,
             onSentence = { i, bytes ->
                 s.timeline.record(i, bytes)
                 s.timeline.saveIfNeeded(s.durations)
@@ -103,6 +129,9 @@ object BookAudio {
         )
         s.stream = stream
         s.base = base
+        active = stream
+        activeBase = base
+        activeBytesPerSecond = bytesPerSecond
         return stream to base
     }
 
@@ -145,6 +174,7 @@ object BookAudio {
     fun release() {
         sessions.values.forEach { it.close() }
         sessions.clear()
+        active = null
         voice?.close()
         voice = null
     }

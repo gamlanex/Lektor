@@ -40,6 +40,8 @@ object VoiceStore {
         Voice("pl_PL-gosia-medium", "Kobiecy (Gosia)", "kobiecy", 64),
         // The phone's own TTS (nothing to download): a backup for words Piper says oddly.
         Voice(SystemVoice.ID, "Systemowy (Android)", "systemowy", 0),
+        // Google Cloud Chirp 3 HD from the user's private project: ready once its key is entered.
+        Voice(GoogleTts.ID, "Google (chmura)", "Google", 0),
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -62,7 +64,11 @@ object VoiceStore {
     fun refresh(context: Context) {
         VOICES.forEach { v ->
             if (state(v.id) !is State.Downloading) {
-                val ready = v.id == SystemVoice.ID || PiperVoice.isInstalled(dir(context, v.id))
+                val ready = when (v.id) {
+                    SystemVoice.ID -> true
+                    GoogleTts.ID -> Settings.googleTtsKey.isNotBlank()
+                    else -> PiperVoice.isInstalled(dir(context, v.id))
+                }
                 set(v.id, if (ready) State.Ready else State.Missing)
             }
         }
@@ -70,7 +76,7 @@ object VoiceStore {
 
     fun download(context: Context, id: String = current.id) {
         val s = state(id)
-        if (s is State.Downloading || s is State.Ready || id == SystemVoice.ID) return
+        if (s is State.Downloading || s is State.Ready || id == SystemVoice.ID || id == GoogleTts.ID) return
         val app = context.applicationContext
         val voice = voice(id)
         set(id, State.Downloading(0f))

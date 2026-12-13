@@ -63,6 +63,7 @@ import pl.caraudio.lektor.books.BookParser
 import pl.caraudio.lektor.books.OwnBooks
 import pl.caraudio.lektor.books.OwnChapter
 import pl.caraudio.lektor.books.SystemVoice
+import pl.caraudio.lektor.books.GoogleTts
 import pl.caraudio.lektor.books.SystemVoicePreview
 import pl.caraudio.lektor.books.VoiceStore
 
@@ -90,6 +91,14 @@ fun OwnBooksPage(
     var askVoice by remember { mutableStateOf(false) }
     var chaptersOf by remember { mutableStateOf<Entry?>(null) }
     val positionsVersion by Positions.changes.collectAsStateWithLifecycle()
+    // Google reader: how much of each book is fetched (kept on the phone), and which are being fetched.
+    val googleOn = VoiceStore.current.id == GoogleTts.ID
+    val googleReady by GoogleTts.ready.collectAsStateWithLifecycle()
+    val googleBusy by GoogleTts.downloading.collectAsStateWithLifecycle()
+    var menuFor by remember { mutableStateOf<Entry?>(null) }
+    LaunchedEffect(googleOn, books.size) {
+        if (googleOn) withContext(Dispatchers.IO) { GoogleTts.refreshAll() }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -172,7 +181,7 @@ fun OwnBooksPage(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (current) LektorColors.Books.copy(alpha = 0.18f) else LektorColors.Surface)
-                            .combinedClickable(onClick = { play(e) }, onLongClick = { toRemove = e })
+                            .combinedClickable(onClick = { play(e) }, onLongClick = { if (googleOn) menuFor = e else toRemove = e })
                             .heightIn(min = 64.dp)
                             .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -209,6 +218,7 @@ fun OwnBooksPage(
                                     trackColor = LektorColors.Books.copy(alpha = 0.15f),
                                 )
                             }
+                            if (googleOn) GoogleReadiness(googleReady[OwnBooks.bookId(e.id)], OwnBooks.bookId(e.id) in googleBusy)
                         }
                         IconButton(onClick = { if (voice is VoiceStore.State.Ready) chaptersOf = e else askVoice = true }) {
                             Icon(Icons.Rounded.FormatListBulleted, "Rozdziały", tint = LektorColors.TextDim)
@@ -220,6 +230,43 @@ fun OwnBooksPage(
                 }
             }
         }
+    }
+
+    menuFor?.let { e ->
+        val id = OwnBooks.bookId(e.id)
+        val ready = googleReady[id] ?: 0f
+        var size by remember(e.id) { mutableStateOf<Long?>(null) }
+        LaunchedEffect(e.id) { size = withContext(Dispatchers.IO) { GoogleTts.sizeBytes(id) } }
+        AlertDialog(
+            onDismissRequest = { menuFor = null },
+            containerColor = LektorColors.Surface,
+            title = { Text(e.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    Text(
+                        "Nagranie Google: ${(ready * 100).toInt()}%" + (size?.let { " · ${it / 1_000_000} MB" } ?: ""),
+                        color = LektorColors.TextDim,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (id in googleBusy) {
+                        TextButton(onClick = { GoogleTts.stop(id); menuFor = null }) { Text("Zatrzymaj pobieranie", color = LektorColors.Books) }
+                    } else if (ready < 0.999f) {
+                        // Goes on over mobile data too: the user asked for it.
+                        TextButton(onClick = { GoogleTts.download(id, wifiOnly = false); menuFor = null }) {
+                            Text("Pobierz całą (Google)", color = LektorColors.Books)
+                        }
+                    }
+                    if (ready > 0f) {
+                        TextButton(onClick = {
+                            scope.launch(Dispatchers.IO) { GoogleTts.delete(id) }
+                            menuFor = null
+                        }) { Text("Usuń nagranie Google", color = LektorColors.Books) }
+                    }
+                    TextButton(onClick = { menuFor = null; toRemove = e }) { Text("Usuń książkę", color = LektorColors.TextDim) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { menuFor = null }) { Text("Zamknij") } },
+        )
     }
 
     refused?.let { text ->
@@ -423,13 +470,17 @@ fun BookVoicePicker(
     systemVoice: String?,
     systemRate: Float,
     onSystem: (String?, Float) -> Unit,
+    googleKey: String,
+    googleVoice: String,
+    googleRate: Float,
+    onGoogle: (String, String, Float) -> Unit,
 ) {
     val context = LocalContext.current
     val states by VoiceStore.states.collectAsStateWithLifecycle()
     Column {
         Text("Głos lektora (Książki)", style = MaterialTheme.typography.bodyMedium)
         Text(
-            "Można też powiedzieć: „głos kobiecy”, „głos męski”, „głos systemowy”.",
+            "Można też powiedzieć: „głos kobiecy”, „głos męski”, „głos systemowy”, „głos Google”.",
             style = MaterialTheme.typography.bodySmall,
             color = LektorColors.TextDim,
         )
@@ -438,13 +489,15 @@ fun BookVoicePicker(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 androidx.compose.material3.RadioButton(
                     selected = selected == v.id,
-                    enabled = state is VoiceStore.State.Ready,
+                    // Google needs only its key, entered right below once chosen.
+                    enabled = state is VoiceStore.State.Ready || v.id == GoogleTts.ID,
                     onClick = { onSelect(v.id) },
                 )
                 Text(v.label, modifier = Modifier.weight(1f), color = LektorColors.Text)
-                when (state) {
-                    is VoiceStore.State.Ready -> Unit
-                    is VoiceStore.State.Downloading ->
+                when {
+                    v.id == GoogleTts.ID -> Unit
+                    state is VoiceStore.State.Ready -> Unit
+                    state is VoiceStore.State.Downloading ->
                         Text("${(state.fraction * 100).toInt()}%", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
                     else -> TextButton(onClick = { VoiceStore.download(context, v.id) }) {
                         Text(if (state is VoiceStore.State.Failed) "Ponów" else "Pobierz ${v.sizeMb} MB", color = LektorColors.Books)
@@ -454,7 +507,149 @@ fun BookVoicePicker(
             if (v.id == SystemVoice.ID && selected == SystemVoice.ID) {
                 SystemVoiceOptions(systemVoice, systemRate, onSystem)
             }
+            if (v.id == GoogleTts.ID && selected == GoogleTts.ID) {
+                GoogleVoiceOptions(googleKey, googleVoice, googleRate, onGoogle)
+            }
         }
+    }
+}
+
+/** Under "Google": the key of the private project, the five chosen voices (with a sample) and the pace. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun GoogleVoiceOptions(key: String, voice: String, rate: Float, onChange: (String, String, Float) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<String?>(null) }
+    var playing by remember { mutableStateOf<String?>(null) }
+
+    fun sample(v: String, r: Float) {
+        if (key.isBlank()) {
+            status = "Najpierw wklej klucz."
+            return
+        }
+        playing = v
+        status = null
+        scope.launch {
+            val error = withContext(Dispatchers.IO) {
+                try {
+                    playPcm(GoogleTts.preview(key, v, r), GoogleTts.SAMPLE_RATE)
+                    null
+                } catch (e: Exception) {
+                    e.message ?: e.toString()
+                }
+            }
+            playing = null
+            status = error?.let { "Google: $it" }
+        }
+    }
+
+    Column(Modifier.padding(start = 40.dp)) {
+        androidx.compose.material3.OutlinedTextField(
+            value = key,
+            onValueChange = { onChange(it.trim(), voice, rate) },
+            label = { Text("Klucz Google TTS (AIza…)") },
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            "Z prywatnego projektu „Lektor” – instrukcja: DOCUMENTS/GOOGLE_TTS_KONTO.md",
+            color = LektorColors.TextDim,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        GoogleTts.VOICES.forEach { name ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                androidx.compose.material3.RadioButton(selected = voice == name, onClick = { onChange(key, name, rate) })
+                Text(
+                    name + if (name in GoogleTts.FEMALE) " (kobiecy)" else " (męski)",
+                    modifier = Modifier.weight(1f),
+                    color = LektorColors.Text,
+                )
+                if (playing == name) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = LektorColors.Books)
+                } else {
+                    IconButton(onClick = { sample(name, rate) }) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Posłuchaj", tint = LektorColors.Books)
+                    }
+                }
+            }
+        }
+        Text("Tempo", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0.85f to "wolniej", 0.95f to "trochę wolniej", 1.0f to "normalnie", 1.1f to "szybciej").forEach { (r, label) ->
+                androidx.compose.material3.FilterChip(
+                    selected = rate == r,
+                    onClick = {
+                        onChange(key, voice, r)
+                        sample(voice, r)
+                    },
+                    label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+                )
+            }
+        }
+        val used = remember { GoogleTts.usedThisMonth() }
+        Text(
+            "W tym miesiącu: %,d z %,d znaków darmowego limitu".format(used, GoogleTts.MONTHLY_LIMIT).replace(',', ' '),
+            color = LektorColors.TextDim,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        status?.let { Text(it, color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/** On a book's card with the Google reader: how much is fetched and kept on the phone. */
+@Composable
+private fun GoogleReadiness(ready: Float?, busy: Boolean) {
+    val r = ready ?: return
+    val done = r >= 0.999f
+    Spacer(Modifier.height(4.dp))
+    Text(
+        when {
+            done -> "✓ Google · gotowa offline"
+            busy -> "Google · pobieram ${(r * 100).toInt()}%"
+            r > 0f -> "Google · ${(r * 100).toInt()}% (przytrzymaj: pobierz całą)"
+            else -> "Google · nie pobrana (przytrzymaj: pobierz całą)"
+        },
+        color = if (done) LektorColors.Chat else LektorColors.TextDim,
+        style = MaterialTheme.typography.bodySmall,
+        maxLines = 1,
+    )
+    if (!done && r > 0f) {
+        Spacer(Modifier.height(2.dp))
+        LinearProgressIndicator(
+            progress = { r },
+            modifier = Modifier.fillMaxWidth().height(2.dp),
+            color = LektorColors.Chat,
+            trackColor = LektorColors.Chat.copy(alpha = 0.15f),
+        )
+    }
+}
+
+/** Plays 16-bit mono PCM once and returns when it is done (for samples in Settings). */
+private fun playPcm(pcm: ByteArray, sampleRate: Int) {
+    val track = android.media.AudioTrack.Builder()
+        .setAudioAttributes(
+            android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        .setAudioFormat(
+            android.media.AudioFormat.Builder()
+                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                .build(),
+        )
+        .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+        .setBufferSizeInBytes(pcm.size)
+        .build()
+    try {
+        track.write(pcm, 0, pcm.size)
+        track.play()
+        Thread.sleep(pcm.size * 1000L / (sampleRate * 2) + 200)
+    } finally {
+        track.release()
     }
 }
 

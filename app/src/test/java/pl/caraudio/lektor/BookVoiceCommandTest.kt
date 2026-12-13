@@ -15,7 +15,9 @@ class BookVoiceCommandTest {
         assertEquals(BookVoice(VoiceKind.MALE), VoiceCommands.parse("głos męski"))
         assertEquals(BookVoice(VoiceKind.MALE), VoiceCommands.parse("zmień lektora na męskiego"))
         assertEquals(BookVoice(VoiceKind.SYSTEM), VoiceCommands.parse("głos systemowy"))
-        assertEquals(BookVoice(VoiceKind.SYSTEM), VoiceCommands.parse("lektor google"))
+        assertEquals(BookVoice(VoiceKind.SYSTEM), VoiceCommands.parse("głos z telefonu"))
+        assertEquals(BookVoice(VoiceKind.GOOGLE), VoiceCommands.parse("lektor google"))
+        assertEquals(BookVoice(VoiceKind.GOOGLE), VoiceCommands.parse("głos z chmury"))
     }
 
     @Test

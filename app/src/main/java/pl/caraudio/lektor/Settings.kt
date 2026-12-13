@@ -106,6 +106,25 @@ object Settings {
         get() = prefs.getFloat("system_voice_rate", 1.0f)
         set(value) = prefs.edit().putFloat("system_voice_rate", value).apply()
 
+    /** API key of the user's private Google Cloud project "Lektor" (Text-to-Speech only). */
+    var googleTtsKey: String
+        get() = prefs.getString("google_tts_key", "") ?: ""
+        set(value) = prefs.edit().putString("google_tts_key", value.trim()).apply()
+
+    /** Chirp 3 HD voice of the "Google" reader, e.g. "Charon". */
+    var googleVoice: String
+        get() = prefs.getString("google_voice", null) ?: "Charon"
+        set(value) = prefs.edit().putString("google_voice", value).apply()
+
+    var googleRate: Float
+        get() = prefs.getFloat("google_rate", 1.0f)
+        set(value) = prefs.edit().putFloat("google_rate", value).apply()
+
+    /** Characters sent to Google this month, as "yyyy-MM:count" (guards the free monthly allowance). */
+    var googleCharsMonth: String
+        get() = prefs.getString("google_chars_month", "") ?: ""
+        set(value) = prefs.edit().putString("google_chars_month", value).apply()
+
     var lightTheme: Boolean
         get() = prefs.getBoolean("light_theme", false)
         set(value) = prefs.edit().putBoolean("light_theme", value).apply()
