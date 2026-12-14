@@ -103,7 +103,7 @@ private fun pageColors(i: Int): PageColors = when (i) {
 }
 
 private const val PAGE_COLORS = 5
-private const val GUIDE_AT = 0.42f // reading guide line: share of the text area from the top
+private const val GUIDE_AT = 0.17f // reading guide line: share of the text area from the top
 private const val FOLLOW_AGAIN_MS = 10_000L
 private val FONTS = listOf("Zwykła" to FontFamily.SansSerif, "Szeryfowa" to FontFamily.Serif, "Maszynowa" to FontFamily.Monospace)
 private val WORD_SPACING = listOf("zwykłe", "szersze", "szerokie") // 0, 1, 2 thin spaces added
@@ -446,9 +446,9 @@ private fun ReaderText(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 4.dp)
                     .offset { IntOffset(0, guideY) }
-                    .height(1.dp)
+                    .height(2.dp)
                     .background(page.text.copy(alpha = 0.25f)),
             )
         }
