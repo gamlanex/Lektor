@@ -130,6 +130,10 @@ object Settings {
         get() = prefs.getBoolean("reader_justify", false)
         set(value) = prefs.edit().putBoolean("reader_justify", value).apply()
 
+    var readerGuide: Boolean
+        get() = prefs.getBoolean("reader_guide", true)
+        set(value) = prefs.edit().putBoolean("reader_guide", value).apply()
+
     var readerIndent: Boolean
         get() = prefs.getBoolean("reader_indent", true)
         set(value) = prefs.edit().putBoolean("reader_indent", value).apply()

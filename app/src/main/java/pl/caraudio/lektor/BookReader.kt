@@ -61,6 +61,13 @@ import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -96,6 +103,8 @@ private fun pageColors(i: Int): PageColors = when (i) {
 }
 
 private const val PAGE_COLORS = 5
+private const val GUIDE_AT = 0.42f // reading guide line: share of the text area from the top
+private const val FOLLOW_AGAIN_MS = 10_000L
 private val FONTS = listOf("Zwykła" to FontFamily.SansSerif, "Szeryfowa" to FontFamily.Serif, "Maszynowa" to FontFamily.Monospace)
 private val WORD_SPACING = listOf("zwykłe", "szersze", "szerokie") // 0, 1, 2 thin spaces added
 private val LINE_SPACING = listOf("ciasno" to 1.25f, "zwykle" to 1.45f, "luźno" to 1.75f)
@@ -105,6 +114,7 @@ private data class ReaderLook(
     val fontSp: Int = Settings.readerFontSp,
     val justify: Boolean = Settings.readerJustify,
     val indent: Boolean = Settings.readerIndent,
+    val guide: Boolean = Settings.readerGuide,
     val wordSpacing: Int = Settings.readerWordSpacing,
     val lineSpacing: Int = Settings.readerLineSpacing,
     val font: Int = Settings.readerFont,
@@ -114,6 +124,7 @@ private data class ReaderLook(
         Settings.readerFontSp = fontSp
         Settings.readerJustify = justify
         Settings.readerIndent = indent
+        Settings.readerGuide = guide
         Settings.readerWordSpacing = wordSpacing
         Settings.readerLineSpacing = lineSpacing
         Settings.readerFont = font
@@ -123,7 +134,8 @@ private data class ReaderLook(
 
 /**
  * Full-screen text of an own book, following the voice: the sentence being read is highlighted and kept
- * in view; tapping a sentence reads from there. Scrolling by hand stops the following until "Wróć".
+ * at a grey guide line; tapping a sentence marks it and the play button reads from there. Scrolling by
+ * hand stops the following until play is pressed, or [FOLLOW_AGAIN_MS] without touching while it reads.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -154,6 +166,8 @@ fun BookReader(
     }
     var showLook by remember { mutableStateOf(false) }
     val page = pageColors(look.colors)
+    var marked by remember { mutableStateOf<Int?>(null) } // sentence tapped: the play button starts there
+    var followSignal by remember { mutableStateOf(0) }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -181,10 +195,26 @@ fun BookReader(
                 IconButton(onClick = { showLook = true }) {
                     Icon(Icons.Rounded.TextFields, "Wygląd tekstu", tint = page.text.copy(alpha = 0.7f))
                 }
-                IconButton(onClick = { if (playing) onTogglePlay() else view?.let { onPlayAt(it.startMs(it.sentenceAtMs(Positions.get(entry.id)))) } }) {
+                // Pause while reading; otherwise read - from the marked sentence if one is marked (then also
+                // while reading: jumps there), else where it stopped.
+                val pauses = playing && isPlaying && marked == null
+                IconButton(onClick = {
+                    val v = view
+                    val m = marked
+                    when {
+                        pauses -> onTogglePlay()
+                        v != null && m != null -> onPlayAt(v.startMs(m))
+                        playing -> onTogglePlay()
+                        v != null -> onPlayAt(v.startMs(v.sentenceAtMs(Positions.get(entry.id))))
+                    }
+                    if (!pauses) {
+                        marked = null
+                        followSignal++
+                    }
+                }) {
                     Icon(
-                        if (playing && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        if (playing && isPlaying) "Pauza" else "Czytaj",
+                        if (pauses) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        if (pauses) "Pauza" else if (marked != null) "Czytaj od zaznaczonego" else "Czytaj",
                         tint = page.accent,
                     )
                 }
@@ -195,7 +225,7 @@ fun BookReader(
                 v == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = page.accent)
                 }
-                else -> ReaderText(entry, v, playing, playing && isPlaying, positionMs, look, page, onPlayAt)
+                else -> ReaderText(entry, v, playing, playing && isPlaying, positionMs, look, page, marked, { marked = it }, followSignal)
             }
         }
         if (showLook) {
@@ -228,6 +258,8 @@ private fun LookOptions(look: ReaderLook, onChange: (ReaderLook) -> Unit) {
         Text("Wygląd tekstu", color = LektorColors.Text, style = MaterialTheme.typography.titleMedium)
         label("Wyrównanie")
         chips(listOf("do lewej", "do obu krawędzi"), if (look.justify) 1 else 0) { onChange(look.copy(justify = it == 1)) }
+        label("Linia prowadząca")
+        chips(listOf("włączona", "wyłączona"), if (look.guide) 0 else 1) { onChange(look.copy(guide = it == 0)) }
         label("Akapity")
         chips(listOf("wcięcia, jak w książce", "odstępy"), if (look.indent) 0 else 1) { onChange(look.copy(indent = it == 0)) }
         label("Odstęp między wyrazami")
@@ -268,7 +300,9 @@ private fun ReaderText(
     positionMs: Long?,
     look: ReaderLook,
     page: PageColors,
-    onPlayAt: (Long) -> Unit,
+    marked: Int?,
+    onMark: (Int?) -> Unit,
+    followSignal: Int, // bumped by the play button: back to the sentence read
 ) {
     val sentences = view.data.sentences
     // Rows: chapter titles before their first sentence, paragraphs between them.
@@ -308,22 +342,36 @@ private fun ReaderText(
     }
 
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
     var follow by remember { mutableStateOf(true) }
+    var lastTouch by remember { mutableStateOf(0L) }
     val stopFollowing = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput) follow = false
+                if (source == NestedScrollSource.UserInput) {
+                    follow = false
+                    lastTouch = System.currentTimeMillis()
+                }
                 return Offset.Zero
             }
         }
     }
     // Starting or resuming the voice (here, in the car or the notification) goes back to the sentence read.
-    LaunchedEffect(speaking) { if (speaking) follow = true }
-    // Keep the paragraph being read in the upper part of the screen (scrolls only when it changes).
+    LaunchedEffect(speaking, followSignal) { if (speaking) follow = true }
+    // Scrolled away while the voice reads: back to it after a while without touching the text.
+    LaunchedEffect(follow, speaking, lastTouch) {
+        if (!follow && speaking) {
+            delay(FOLLOW_AGAIN_MS)
+            follow = true
+        }
+    }
+    var boxHeight by remember { mutableStateOf(0) }
+    val guideY = (boxHeight * GUIDE_AT).toInt()
+    val lineHeightPx = with(LocalDensity.current) { (look.fontSp * 1.5f).sp.toPx() }.toInt()
+    // Keep the paragraph being read just above the guide line, in the upper part of the screen
+    // (scrolls only when the paragraph changes).
     val targetRow = if (current in rowOf.indices) rowOf[current] else -1
     LaunchedEffect(targetRow, follow) {
-        if (follow && targetRow >= 0) listState.animateScrollToItem(targetRow, -120)
+        if (follow && targetRow >= 0) listState.animateScrollToItem(targetRow, -(guideY - lineHeightPx).coerceAtLeast(0))
     }
 
     val family = FONTS[look.font.coerceIn(FONTS.indices)].second
@@ -341,10 +389,11 @@ private fun ReaderText(
     )
     val indentedStyle = paragraphStyle.copy(textIndent = TextIndent(firstLine = 1.6.em))
     val highlight = page.accent.copy(alpha = 0.28f)
+    val markStyle = SpanStyle(background = page.accent.copy(alpha = 0.5f), textDecoration = TextDecoration.Underline)
     // Word spacing: thin spaces before each space (letter spacing on spaces broke justified lines).
     val gap = " ".repeat(wordGap)
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().onSizeChanged { boxHeight = it.height }) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().nestedScroll(stopFollowing),
@@ -376,13 +425,13 @@ private fun ReaderText(
                         val text = buildAnnotatedString {
                             for (i in row.sentences) {
                                 val shown = if (gap.isEmpty()) sentences[i].text else sentences[i].text.replace(" ", "$gap ")
-                                withLink(LinkAnnotation.Clickable("s$i") {
-                                    follow = true
-                                    current = i
-                                    onPlayAt(view.startMs(i))
-                                }) {
-                                    if (i == current) withStyle(SpanStyle(background = highlight)) { append(shown) }
-                                    else append(shown)
+                                // A tap only marks where to start; the play button reads from there.
+                                withLink(LinkAnnotation.Clickable("s$i") { onMark(if (marked == i) null else i) }) {
+                                    when (i) {
+                                        marked -> withStyle(markStyle) { append(shown) }
+                                        current -> withStyle(SpanStyle(background = highlight)) { append(shown) }
+                                        else -> append(shown)
+                                    }
                                 }
                                 if (i != row.sentences.last) append("$gap ")
                             }
@@ -392,21 +441,16 @@ private fun ReaderText(
                 }
             }
         }
-        // Only while the voice reads: with it paused the text is simply read by hand, nothing to go back to.
-        if (speaking && !follow && targetRow >= 0) {
-            Surface(
-                onClick = { follow = true; scope.launch { listState.animateScrollToItem(targetRow, -120) } },
-                shape = RoundedCornerShape(50),
-                color = page.accent,
-                contentColor = page.background,
-                shadowElevation = 4.dp,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 120.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 10.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, null, modifier = Modifier.size(18.dp))
-                    Text("Wróć", style = MaterialTheme.typography.labelLarge)
-                }
-            }
+        // Reading guide: a thin grey line a little above the middle, where the text being read is kept.
+        if (look.guide) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .offset { IntOffset(0, guideY) }
+                    .height(1.dp)
+                    .background(page.text.copy(alpha = 0.25f)),
+            )
         }
     }
 }
