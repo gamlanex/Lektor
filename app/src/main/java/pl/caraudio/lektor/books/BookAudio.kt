@@ -110,6 +110,7 @@ object BookAudio {
         s.stream = null
         current?.close()
         val index = s.timeline.sentenceAt(position)
+        s.timeline.pinBefore(index) // the stream's place on the timeline must not drift while it plays
         val base = s.timeline.startByte(index)
         Log.i(TAG, "Own book $bookId: reading from sentence $index of ${s.timeline.size} (${base / bytesPerSecond}s)")
         val google = voice is GoogleVoice

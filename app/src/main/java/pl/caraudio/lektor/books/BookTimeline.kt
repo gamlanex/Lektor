@@ -33,11 +33,27 @@ class BookTimeline(
     private fun bytesPerChar(): Double =
         if (knownChars > 200) knownBytes.toDouble() / knownChars else bytesPerSecond * DEFAULT_MS_PER_CHAR / 1000.0
 
+    // Estimates fixed when a stream starts: the sentences before it must keep their lengths while it
+    // plays, or every newly measured sentence (Google makes minutes ahead) would shift the whole
+    // position and the reader's highlight would jump around. Not saved.
+    private val pinned = LongArray(chars.size) { -1L }
+
+    /** A stream starts at sentence [index]: estimates before it stay as they are now. */
+    @Synchronized
+    fun pinBefore(index: Int) {
+        for (i in 0 until index.coerceAtMost(size)) if (known[i] < 0 && pinned[i] < 0) pinned[i] = estimate(i)
+    }
+
+    private fun estimate(i: Int): Long {
+        val pauseMs = if (paragraphEnd[i]) SpeechStream.PARAGRAPH_PAUSE_MS else SpeechStream.SENTENCE_PAUSE_MS
+        return evenOf((chars[i] * bytesPerChar()).toLong() + bytesPerSecond * pauseMs / 1000)
+    }
+
     @Synchronized
     fun length(i: Int): Long {
         if (known[i] >= 0) return known[i].toLong()
-        val pauseMs = if (paragraphEnd[i]) SpeechStream.PARAGRAPH_PAUSE_MS else SpeechStream.SENTENCE_PAUSE_MS
-        return evenOf((chars[i] * bytesPerChar()).toLong() + bytesPerSecond * pauseMs / 1000)
+        if (pinned[i] >= 0) return pinned[i]
+        return estimate(i)
     }
 
     @Synchronized

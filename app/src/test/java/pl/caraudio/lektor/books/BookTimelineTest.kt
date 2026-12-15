@@ -36,6 +36,19 @@ class BookTimelineTest {
     }
 
     @Test
+    fun aStreamsPlaceDoesNotDriftWhileLaterSentencesAreMeasured() {
+        val t = BookTimeline.load(book(100), File("missing"), rate)
+        t.pinBefore(60) // reading starts in the middle, nothing measured before
+        val start = t.startByte(60)
+        val atSentence = t.sentenceAt(start + 10)
+        // The voice makes minutes ahead, at a pace far from the assumed one.
+        for (i in 60 until 90) t.record(i, (2 * rate).toInt())
+        assertEquals(start, t.startByte(60))
+        assertEquals(atSentence, t.sentenceAt(start + 10))
+        assertEquals(61, t.sentenceAt(start + 2 * rate + 10))
+    }
+
+    @Test
     fun savedLengthsSurviveReload() {
         val file = File.createTempFile("durations", ".bin")
         try {
