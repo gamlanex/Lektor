@@ -32,10 +32,15 @@ object PdfText {
     private val CONTENTS = Regex("^(spis treści|spis tresci|treść|tresc|contents|table of contents)$", RegexOption.IGNORE_CASE)
 
     /** "I. ZAMUROWANE 3", "Rozdział 2 ....... 17": a table of contents entry; group 1 without the page. */
-    private val TOC_ENTRY = Regex("^(.{2,70}?)[\\s.…·_]*\\s(\\d{1,4})$")
+    private val TOC_ENTRY = Regex("^(.{2,70}?)(?:\\s|[.…·_]{2,})[\\s.…·_]*(\\d{1,4})$")
+
+    /** "Drzwi ....... 5" -> "Drzwi"; text without a page number at the end as it is. */
+    fun withoutPageNumber(text: String): String =
+        TOC_ENTRY.matchEntire(text.trim())?.groupValues?.get(1)?.trim()?.trimEnd('.', '…', '·', '_', ' ') ?: text.trim()
     fun isContentsTitle(title: String) = CONTENTS.matches(title.trim())
 
-    private const val QUOTES ="„\"“”«»'‚"
+    private val BARE_CHAPTER_WORD = Regex("^(rozdział|rozdzial|część|czesc|księga|ksiega|chapter|tom|part)$", RegexOption.IGNORE_CASE)
+    private const val QUOTES = "„\"“”«»'‚"
 
     /** Letters (no spaces) in all pages: tells text PDFs from scans. */
     fun letterCount(pages: List<String>): Int = pages.sumOf { p -> p.count { it.isLetter() } }
@@ -136,26 +141,37 @@ object PdfText {
      * Table of contents entries (title + page number), by line: the entry without its page, or null.
      * Only after a "Spis treści" line or in a run of at least 3, so "WARSZAWA 1944" alone stays a title.
      */
-    private fun contentsEntries(lines: List<String>): Array<String?> {
-        val entries = Array(lines.size) { i -> tocEntry(lines[i]) }
+    fun contentsEntries(lines: List<String>, chapterWords: Boolean = false): Array<String?> {
+        val entries = Array(lines.size) { i -> if (lines[i].isBlank()) null else tocEntry(lines[i].trim(), chapterWords) }
         val out = arrayOfNulls<String>(lines.size)
         var i = 0
         while (i < lines.size) {
             if (entries[i] == null) { i++; continue }
-            var end = i
-            while (end < lines.size && entries[end] != null) end++
-            val afterContents = i > 0 && CONTENTS.matches(lines[i - 1])
-            if (end - i >= 3 || afterContents) for (k in i until end) out[k] = entries[k]
-            i = end
+            // A run of entries; blank lines between them (plain text) do not end it.
+            val run = mutableListOf<Int>()
+            var j = i
+            while (j < lines.size && (entries[j] != null || lines[j].isBlank())) {
+                if (entries[j] != null) run += j
+                j++
+            }
+            val before = (i - 1 downTo 0).firstOrNull { lines[it].isNotBlank() }?.let { lines[it].trim().trimStart(HEADING_MARK).trim() }
+            if (run.size >= 3 || (before != null && CONTENTS.matches(before))) run.forEach { out[it] = entries[it] }
+            i = j
         }
         return out
     }
 
-    private fun tocEntry(text: String): String? {
-        val m = TOC_ENTRY.matchEntire(text) ?: return null
-        val title = m.groupValues[1].trim().trimEnd('.', '…', '·', '_', ' ')
-        // "Rozdział 3" alone would still be taken for a chapter by BookParser: left as it was.
-        if (title.isEmpty() || title.first() in QUOTES || HEADING.matches(title)) return null
+    /**
+     * [chapterWords]: "Rozdział 3 ..... 17" is an entry too (plain text, where BookParser decides). In a PDF
+     * it is left alone, as BookParser would take "Rozdział 3" alone for a chapter; it sees the page then.
+     */
+    private fun tocEntry(text: String, chapterWords: Boolean): String? {
+        if (TOC_ENTRY.matchEntire(text) == null) return null
+        val title = withoutPageNumber(text)
+        if (title.isEmpty() || title.first() in QUOTES) return null
+        // "Rozdział 12" is a chapter's own title, not "Rozdział" on page 12.
+        if (BARE_CHAPTER_WORD.matches(title)) return null
+        if (HEADING.matches(title)) return title.takeIf { chapterWords }
         return title.takeIf { ROMAN_TITLE.matches(it) || isTitleLine(it) }
     }
 

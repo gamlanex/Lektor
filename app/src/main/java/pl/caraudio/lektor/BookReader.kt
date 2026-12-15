@@ -458,9 +458,11 @@ private fun ReaderText(
             if (row !is ReaderRow.Paragraph || row.sentences.count() > 3) return@forEachIndexed
             val text = row.sentences.joinToString(" ") { sentences[it].text }
             if (text.length > 80) return@forEachIndexed
-            val key = norm(text)
-            if (key.isEmpty()) return@forEachIndexed
-            chapters[key]?.firstOrNull { it.firstSentence > row.sentences.last }?.let { out[r] = it.firstSentence }
+            // Exact title first ("Rozdział 12"), then without a page number at the end ("Rozdział 1 ..... 12").
+            val later = { key: String -> chapters[key]?.firstOrNull { it.firstSentence > row.sentences.last } }
+            val chapter = norm(text).takeIf { it.isNotEmpty() }?.let(later)
+                ?: norm(pl.caraudio.lektor.books.PdfText.withoutPageNumber(text)).takeIf { it.isNotEmpty() }?.let(later)
+            chapter?.let { out[r] = it.firstSentence }
         }
         out
     }

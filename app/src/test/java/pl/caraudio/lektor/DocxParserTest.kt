@@ -59,6 +59,26 @@ class DocxParserTest {
     }
 
     @Test
+    fun wordTableOfContentsIsAChapterWithEntriesWithoutPages() {
+        val tocStyles = styles.replace(
+            "</w:styles>",
+            "<w:style w:type=\"paragraph\" w:styleId=\"Nagwekspisutreci\"><w:name w:val=\"TOC Heading\"/></w:style>" +
+                "<w:style w:type=\"paragraph\" w:styleId=\"Spistreci1\"><w:name w:val=\"toc 1\"/></w:style></w:styles>",
+        )
+        // Word's entries: title, a tab, the page.
+        fun entry(title: String, page: Int) = "<w:p><w:pPr><w:pStyle w:val=\"Spistreci1\"/></w:pPr>" +
+            "<w:r><w:t>$title</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>$page</w:t></w:r></w:p>"
+        val doc = "<w:document><w:body>" +
+            p("Spis treści", "Nagwekspisutreci") + entry("Rozdział pierwszy", 3) + entry("Rozdział drugi", 12) +
+            p("Rozdział pierwszy", "Nagwek1") + p("Ala ma kota. $long") +
+            p("Rozdział drugi", "Nagwek1") + p("Drugi tekst. $long") +
+            "</w:body></w:document>"
+        val book = BookParser.parse("x.docx", zip("word/document.xml" to doc, "word/styles.xml" to tocStyles))
+        assertEquals(listOf("Spis treści", "Rozdział pierwszy", "Rozdział drugi"), book.chapters.map { it.title })
+        assertEquals("Rozdział pierwszy\n\nRozdział drugi", book.chapters[0].text)
+    }
+
+    @Test
     fun withoutHeadingsItIsReadInParts() {
         val doc = "<w:document><w:body>" + p("Pierwszy akapit. $long") + p("Drugi akapit. $long") + "</w:body></w:document>"
         val book = BookParser.parse("notatki.docx", zip("word/document.xml" to doc))

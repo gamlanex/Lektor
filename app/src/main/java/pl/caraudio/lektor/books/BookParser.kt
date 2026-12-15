@@ -57,11 +57,16 @@ object BookParser {
 
         // Style id -> heading level (0 = Title, 1.. = Heading N), from names or outline levels.
         val levels = mutableMapOf<String, Int>()
+        val tocStyles = mutableSetOf<String>() // Word's table of contents: "TOC Heading", "toc 1".."toc 9"
         files["word/styles.xml"]?.let { String(it, Charsets.UTF_8) }?.let { styles ->
             Regex("(?s)<w:style\\b([^>]*)>(.*?)</w:style>").findAll(styles).forEach { m ->
                 val id = attributes(m.groupValues[1])["w:styleid"] ?: return@forEach
                 val body = m.groupValues[2]
                 val styleName = Regex("<w:name\\s+w:val=\"([^\"]*)\"").find(body)?.groupValues?.get(1)?.lowercase().orEmpty()
+                if (styleName == "toc heading" || styleName.matches(Regex("toc \\d"))) {
+                    tocStyles += id
+                    return@forEach
+                }
                 val level = when {
                     styleName == "title" -> 0
                     styleName.startsWith("heading ") -> styleName.removePrefix("heading ").toIntOrNull()
@@ -71,7 +76,7 @@ object BookParser {
             }
         }
 
-        data class Para(val text: String, val level: Int?)
+        data class Para(val text: String, val level: Int?, val toc: Boolean = false)
         val body = document.substringAfter("<w:body", document)
         val paragraphs = Regex("(?s)<w:p\\b[^>]*?(?:/>|>(.*?)</w:p>)").findAll(body).map { m ->
             val xml = m.groupValues[1]
@@ -84,7 +89,8 @@ object BookParser {
                     else -> decodeEntities(t.groupValues[1])
                 }
             }
-            Para(text.trim(), style?.let { levels[it] } ?: outline)
+            if (style != null && style in tocStyles) Para(text.trim(), null, toc = true)
+            else Para(text.trim(), style?.let { levels[it] } ?: outline)
         }.filter { it.text.isNotEmpty() }.toList()
         if (paragraphs.isEmpty()) throw UnsupportedBook("W tym DOCX nie ma tekstu do czytania")
 
@@ -98,7 +104,25 @@ object BookParser {
             if (t.isNotEmpty()) chapters += BookChapter(chapterTitle ?: "Wstęp", t)
             text.clear()
         }
+        var inContents = false
         for (p in paragraphs) {
+            if (p.toc) {
+                // Word's table of contents: a chapter of its own ("Spis treści"), entries without pages.
+                if (!inContents) {
+                    flush()
+                    inContents = true
+                    chapterTitle = "Spis treści"
+                }
+                if (PdfText.isContentsTitle(p.text)) chapterTitle = p.text
+                else text.append(PdfText.withoutPageNumber(p.text.replace('\n', ' '))).append("\n\n")
+                continue
+            }
+            if (inContents) {
+                // Text after the contents, before the next heading, is not part of it.
+                flush()
+                inContents = false
+                chapterTitle = null
+            }
             if (top != null && p.level == top && p.text.length <= 100) {
                 flush()
                 chapterTitle = p.text.replace('\n', ' ')
@@ -150,9 +174,17 @@ object BookParser {
             if (chapterText.isNotEmpty()) chapters += BookChapter(title ?: "Wstęp", chapterText)
             body.clear()
         }
-        for (raw in lines) {
+        // Table of contents: "Rozdział 3 ..... 17" would look like a chapter title; entries are plain lines.
+        val contents = PdfText.contentsEntries(lines, chapterWords = true)
+        for ((index, raw) in lines.withIndex()) {
             val line = raw.trim()
-            if (line.startsWith(PdfText.HEADING_MARK)) {
+            val entry = contents[index]
+            if (entry != null) {
+                body.append("\n").append(entry).append("\n\n")
+            } else if (PdfText.isContentsTitle(line)) {
+                flush()
+                title = line
+            } else if (line.startsWith(PdfText.HEADING_MARK)) {
                 // A title by the PDF layout (centred line).
                 flush()
                 title = line.drop(1).trim()

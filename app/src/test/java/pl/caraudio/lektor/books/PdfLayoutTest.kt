@@ -111,6 +111,18 @@ class PdfLayoutTest {
     }
 
     @Test
+    fun plainTextContentsDoesNotMakeEmptyChapters() {
+        val chapter = "$l1\n$l2\nkoniec akapitu.\nKolejny akapit zaczyna się tutaj, a potem biegnie dalej przez całą\nlinię i jeszcze jedną, aż do kropki na końcu akapitu tutaj.\n".repeat(20)
+        val text = "Spis treści\n\nRozdział 1 ........ 3\nRozdział 2 ........ 12\nRozdział 12 ....... 98\n\n" +
+            "Rozdział 1\n$chapter\nRozdział 2\n$chapter\nRozdział 12\n$chapter"
+        val book = BookParser.parseTxt(text, "x")
+        assertEquals(listOf("Spis treści", "Rozdział 1", "Rozdział 2", "Rozdział 12"), book.chapters.map { it.title })
+        assertEquals("Rozdział 1\n\nRozdział 2\n\nRozdział 12", book.chapters[0].text)
+        assertEquals("Drzwi", PdfText.withoutPageNumber("Drzwi.......5"))
+        assertEquals("Rozdział 1", PdfText.withoutPageNumber("Rozdział 1 12"))
+    }
+
+    @Test
     fun aLoneCapitalLineWithANumberStaysATitle() {
         val chapter = "$l1\n$l2\nkoniec akapitu.\nKolejny akapit zaczyna się tutaj, a potem biegnie dalej przez całą\nlinię i jeszcze jedną, aż do kropki na końcu akapitu tutaj.\n".repeat(20)
         val text = PdfText.toPlainText(listOf("I. ZAMUROWANE\n$chapter", "WARSZAWA 1944\n$chapter"))
