@@ -231,7 +231,8 @@ object BookParser {
         var pending: BookChapter? = null
         for (c in chapters) {
             val merged = pending?.let { BookChapter(c.title, it.text + "\n\n" + c.text) } ?: c
-            if (merged.text.length < MIN_CHAPTER_CHARS) pending = BookChapter(merged.title, merged.text)
+            // A table of contents is short but stays a chapter of its own, under its title.
+            if (merged.text.length < MIN_CHAPTER_CHARS && !PdfText.isContentsTitle(c.title)) pending = BookChapter(merged.title, merged.text)
             else {
                 out += merged
                 pending = null

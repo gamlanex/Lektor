@@ -93,6 +93,31 @@ class PdfLayoutTest {
     }
 
     @Test
+    fun tableOfContentsEntriesAreLinesOfTheirOwn() {
+        val chapter = "$l1\n$l2\nkoniec akapitu.\nKolejny akapit zaczyna się tutaj, a potem biegnie dalej przez całą\nlinię i jeszcze jedną, aż do kropki na końcu akapitu tutaj.\n".repeat(20)
+        val text = PdfText.toPlainText(
+            listOf(
+                "NASTĘPNE DRZWI\npowieść",
+                "Spis treści\nI. ZAMUROWANE 3\nII. TRZY RAZY 9\nIII. ANTYKWARIAT ....... 14\nXIV. WSZYSTKICH ŚWIĘTYCH 102",
+                "I. ZAMUROWANE\n$chapter\n„BRACIA OCZEKUJĄ!\"\n$chapter",
+                "II. TRZY RAZY\n$chapter",
+            ),
+        )
+        val book = BookParser.parseTxt(text, "x")
+        assertEquals(listOf("Spis treści", "I. ZAMUROWANE", "II. TRZY RAZY"), book.chapters.map { it.title })
+        val contents = book.chapters[0].text
+        assertTrue(contents, contents.contains("I. ZAMUROWANE\n\nII. TRZY RAZY\n\nIII. ANTYKWARIAT\n\nXIV. WSZYSTKICH ŚWIĘTYCH"))
+        assertTrue(contents, contents.none { it.isDigit() })
+    }
+
+    @Test
+    fun aLoneCapitalLineWithANumberStaysATitle() {
+        val chapter = "$l1\n$l2\nkoniec akapitu.\nKolejny akapit zaczyna się tutaj, a potem biegnie dalej przez całą\nlinię i jeszcze jedną, aż do kropki na końcu akapitu tutaj.\n".repeat(20)
+        val text = PdfText.toPlainText(listOf("I. ZAMUROWANE\n$chapter", "WARSZAWA 1944\n$chapter"))
+        assertEquals(listOf("I. ZAMUROWANE", "WARSZAWA 1944"), BookParser.parseTxt(text, "x").chapters.map { it.title })
+    }
+
+    @Test
     fun flagsSurviveTheFileAndOldFlagsStillRead() {
         val s = Sentence("Tekst.", paragraphEnd = true, breakBefore = true)
         assertEquals(s, Sentence.fromLine("${s.flag()}|${s.text}"))
