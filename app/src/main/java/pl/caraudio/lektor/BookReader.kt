@@ -68,6 +68,19 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -168,6 +181,14 @@ fun BookReader(
     val page = pageColors(look.colors)
     var marked by remember { mutableStateOf<Int?>(null) } // sentence tapped: the play button starts there
     var followSignal by remember { mutableStateOf(0) }
+    var bookmarks by remember(bookId) { mutableStateOf(OwnBooks.bookmarks(bookId)) }
+    fun saveBookmarks(new: List<Int>) {
+        bookmarks = new.distinct().sorted()
+        OwnBooks.saveBookmarks(bookId, bookmarks)
+    }
+    var atGuide by remember { mutableStateOf(-1) } // first sentence of the paragraph at the guide line
+    var jump by remember { mutableStateOf<Pair<Int, Int>?>(null) } // sentence to show, with a counter
+    var showBookmarks by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -191,6 +212,9 @@ fun BookReader(
                 }
                 IconButton(onClick = { change(look.copy(fontSp = (look.fontSp + 2).coerceAtMost(34))) }) {
                     Icon(Icons.Rounded.TextIncrease, "Większe litery", tint = page.text.copy(alpha = 0.7f))
+                }
+                IconButton(onClick = { showBookmarks = true }) {
+                    Icon(Icons.Rounded.Bookmarks, "Zakładki", tint = page.text.copy(alpha = 0.7f))
                 }
                 IconButton(onClick = { showLook = true }) {
                     Icon(Icons.Rounded.TextFields, "Wygląd tekstu", tint = page.text.copy(alpha = 0.7f))
@@ -225,7 +249,31 @@ fun BookReader(
                 v == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = page.accent)
                 }
-                else -> ReaderText(entry, v, playing, playing && isPlaying, positionMs, look, page, marked, { marked = it }, followSignal)
+                else -> ReaderText(
+                    entry, v, playing, playing && isPlaying, positionMs, look, page, marked, { marked = it }, followSignal,
+                    bookmarks, jump, { atGuide = it },
+                )
+            }
+        }
+        val v = view
+        if (showBookmarks && v != null) {
+            ModalBottomSheet(
+                onDismissRequest = { showBookmarks = false },
+                sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = LektorColors.Surface,
+            ) {
+                BookmarkList(
+                    view = v,
+                    bookmarks = bookmarks,
+                    here = marked ?: atGuide,
+                    onAdd = { saveBookmarks(bookmarks + it) },
+                    onRemove = { saveBookmarks(bookmarks - it) },
+                    onOpen = {
+                        marked = it // the play button reads from the bookmark
+                        jump = it to ((jump?.second ?: 0) + 1)
+                        showBookmarks = false
+                    },
+                )
             }
         }
         if (showLook) {
@@ -291,6 +339,70 @@ private fun LookOptions(look: ReaderLook, onChange: (ReaderLook) -> Unit) {
     }
 }
 
+/** Bookmarks of the book: add one where the reader is (the marked sentence or the guide line), open, remove. */
+@Composable
+private fun BookmarkList(
+    view: BookAudio.ReaderView,
+    bookmarks: List<Int>,
+    here: Int,
+    onAdd: (Int) -> Unit,
+    onRemove: (Int) -> Unit,
+    onOpen: (Int) -> Unit,
+) {
+    val sentences = view.data.sentences
+    val chapters = view.data.chapters
+    fun chapterOf(s: Int) = chapters.lastOrNull { it.firstSentence <= s }?.title
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Zakładki", color = LektorColors.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (here in sentences.indices && here !in bookmarks) {
+                androidx.compose.material3.TextButton(onClick = { onAdd(here) }) {
+                    Icon(Icons.Rounded.BookmarkAdd, null, tint = LektorColors.Books)
+                    Text("  Dodaj tutaj", color = LektorColors.Books)
+                }
+            }
+        }
+        if (bookmarks.isEmpty()) {
+            Text(
+                "Brak zakładek. „Dodaj tutaj” zapamiętuje zaznaczone zdanie, a bez zaznaczenia akapit przy szarej linii.",
+                color = LektorColors.TextDim,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 8.dp, end = 12.dp),
+            )
+        }
+        LazyColumn(Modifier.fillMaxWidth()) {
+            itemsIndexed(bookmarks.filter { it in sentences.indices }) { _, s ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { onOpen(s) }.padding(vertical = 8.dp),
+                ) {
+                    Icon(Icons.Rounded.Bookmark, null, tint = LektorColors.Books, modifier = Modifier.size(20.dp))
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        val pct = if (sentences.size > 1) s * 100 / (sentences.size - 1) else 0
+                        Text(
+                            listOfNotNull(chapterOf(s), "$pct%").joinToString(" · "),
+                            color = LektorColors.TextDim,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            sentences[s].text,
+                            color = LektorColors.Text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = { onRemove(s) }) {
+                        Icon(Icons.Rounded.Close, "Usuń zakładkę", tint = LektorColors.TextDim)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ReaderText(
     entry: Entry,
@@ -303,6 +415,9 @@ private fun ReaderText(
     marked: Int?,
     onMark: (Int?) -> Unit,
     followSignal: Int, // bumped by the play button: back to the sentence read
+    bookmarks: List<Int>,
+    jump: Pair<Int, Int>?, // show this sentence at the guide line (second: counter, to repeat)
+    onGuideSentence: (Int) -> Unit,
 ) {
     val sentences = view.data.sentences
     // Rows: chapter titles before their first sentence, paragraphs between them.
@@ -373,6 +488,62 @@ private fun ReaderText(
     LaunchedEffect(targetRow, follow) {
         if (follow && targetRow >= 0) listState.animateScrollToItem(targetRow, -(guideY - lineHeightPx).coerceAtLeast(0))
     }
+    // A bookmark opened: its paragraph at the guide line, without following the voice.
+    LaunchedEffect(jump) {
+        val s = jump?.first ?: return@LaunchedEffect
+        if (s !in rowOf.indices) return@LaunchedEffect
+        follow = false
+        lastTouch = System.currentTimeMillis()
+        listState.scrollToItem(rowOf[s], -(guideY - lineHeightPx).coerceAtLeast(0))
+    }
+    // The paragraph at the guide line, for "add a bookmark here".
+    LaunchedEffect(rows, guideY) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            info.visibleItemsInfo.firstOrNull { it.offset - info.viewportStartOffset + it.size > guideY }?.index
+        }.collect { r ->
+            val first = r?.let { (it until rows.size).firstNotNullOfOrNull { i -> (rows[i] as? ReaderRow.Paragraph)?.sentences?.first } }
+            onGuideSentence(first ?: -1)
+        }
+    }
+
+    // Scroll bar: the book measured in characters, so the thumb is as long as the share of the book on screen.
+    val rowStart = remember(rows) {
+        val starts = FloatArray(rows.size + 1)
+        rows.forEachIndexed { r, row ->
+            val w = if (row is ReaderRow.Paragraph) row.sentences.sumOf { sentences[it].text.length + 1 }.toFloat() else 40f
+            starts[r + 1] = starts[r] + w
+        }
+        starts
+    }
+    val total = rowStart.last()
+    val thumb by remember(rows) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            var top = -1f
+            var shown = 0f
+            for (item in info.visibleItemsInfo) {
+                val a = maxOf(item.offset, info.viewportStartOffset)
+                val b = minOf(item.offset + item.size, info.viewportEndOffset)
+                if (b <= a || item.size <= 0 || item.index >= rows.size) continue
+                val w = rowStart[item.index + 1] - rowStart[item.index]
+                if (top < 0) top = rowStart[item.index] + w * (a - item.offset) / item.size
+                shown += w * (b - a) / item.size
+            }
+            if (top < 0 || total <= 0f) null else (top / total) to (shown / total)
+        }
+    }
+    val scope = rememberCoroutineScope()
+    var dragging by remember { mutableStateOf(false) }
+    fun seek(y: Float, height: Int) {
+        if (height <= 0 || rows.isEmpty()) return
+        val at = (y / height).coerceIn(0f, 1f) * total
+        var r = rowStart.binarySearch(at).let { if (it >= 0) it else -it - 2 }
+        r = r.coerceIn(0, rows.size - 1)
+        follow = false
+        lastTouch = System.currentTimeMillis()
+        scope.launch { listState.scrollToItem(r) }
+    }
 
     val family = FONTS[look.font.coerceIn(FONTS.indices)].second
     val wordGap = look.wordSpacing.coerceIn(WORD_SPACING.indices)
@@ -436,7 +607,18 @@ private fun ReaderText(
                                 if (i != row.sentences.last) append("$gap ")
                             }
                         }
-                        Text(text, style = if (look.indent && row.indent) indentedStyle else paragraphStyle)
+                        Box {
+                            Text(text, style = if (look.indent && row.indent) indentedStyle else paragraphStyle)
+                            // Bookmarked paragraph: a short accent bar in the left margin.
+                            if (bookmarks.any { it in row.sentences }) {
+                                Box(
+                                    Modifier
+                                        .offset(x = (-12).dp)
+                                        .size(width = 3.dp, height = (look.fontSp * lineHeight).dp)
+                                        .background(page.accent, RoundedCornerShape(2.dp)),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -451,6 +633,35 @@ private fun ReaderText(
                     .height(2.dp)
                     .background(page.text.copy(alpha = 0.25f)),
             )
+        }
+        // Scroll bar on the right: where we are in the book; drag it to move fast. Bookmarks as ticks.
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .fillMaxHeight()
+                .width(22.dp)
+                .pointerInput(rows) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragging = true; seek(it.y, size.height) },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                    ) { change, _ -> seek(change.position.y, size.height) }
+                },
+        ) {
+            val barColor = page.text.copy(alpha = if (dragging) 0.6f else 0.3f)
+            val tickColor = page.accent
+            val marks = bookmarks.filter { it in rowOf.indices }.map { rowStart[rowOf[it]] / total }
+            Canvas(Modifier.fillMaxSize()) {
+                val w = 3.dp.toPx()
+                val x = size.width - w - 3.dp.toPx()
+                for (m in marks) {
+                    drawRect(tickColor, Offset(size.width - 10.dp.toPx(), m * size.height), Size(10.dp.toPx(), 2.dp.toPx()))
+                }
+                val t = thumb ?: return@Canvas
+                val h = (t.second * size.height).coerceAtLeast(24.dp.toPx()).coerceAtMost(size.height)
+                val y = (t.first * size.height).coerceIn(0f, size.height - h)
+                drawRoundRect(barColor, Offset(x, y), Size(w, h), CornerRadius(w / 2))
+            }
         }
     }
 }

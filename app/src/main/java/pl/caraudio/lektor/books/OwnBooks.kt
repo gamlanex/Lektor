@@ -131,6 +131,15 @@ object OwnBooks {
         meta.getJSONArray("chapters").length() to meta.optInt("chars")
     }.getOrNull()
 
+    /** Bookmarks of a book: sentence indexes, in order. */
+    fun bookmarks(bookId: String): List<Int> = runCatching {
+        File(dir(bookId), "bookmarks.txt").readLines().mapNotNull { it.trim().toIntOrNull() }.distinct().sorted()
+    }.getOrDefault(emptyList())
+
+    fun saveBookmarks(bookId: String, sentences: List<Int>) {
+        runCatching { File(dir(bookId), "bookmarks.txt").writeText(sentences.distinct().sorted().joinToString("\n")) }
+    }
+
     fun load(bookId: String): OwnBookData {
         val dir = dir(bookId)
         val sentences = File(dir, "sentences.txt").readLines().filter { it.length > 2 }
