@@ -189,6 +189,11 @@ fun BookReader(
     var atGuide by remember { mutableStateOf(-1) } // first sentence of the paragraph at the guide line
     var jump by remember { mutableStateOf<Pair<Int, Int>?>(null) } // sentence to show, with a counter
     var showBookmarks by remember { mutableStateOf(false) }
+    // Bookmark or contents entry opened: shown at the guide line and marked, so play reads from there.
+    fun openAt(sentence: Int) {
+        marked = sentence
+        jump = sentence to ((jump?.second ?: 0) + 1)
+    }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -251,7 +256,7 @@ fun BookReader(
                 }
                 else -> ReaderText(
                     entry, v, playing, playing && isPlaying, positionMs, look, page, marked, { marked = it }, followSignal,
-                    bookmarks, jump, { atGuide = it },
+                    bookmarks, jump, { atGuide = it }, ::openAt,
                 )
             }
         }
@@ -269,8 +274,7 @@ fun BookReader(
                     onAdd = { saveBookmarks(bookmarks + it) },
                     onRemove = { saveBookmarks(bookmarks - it) },
                     onOpen = {
-                        marked = it // the play button reads from the bookmark
-                        jump = it to ((jump?.second ?: 0) + 1)
+                        openAt(it)
                         showBookmarks = false
                     },
                 )
@@ -418,6 +422,7 @@ private fun ReaderText(
     bookmarks: List<Int>,
     jump: Pair<Int, Int>?, // show this sentence at the guide line (second: counter, to repeat)
     onGuideSentence: (Int) -> Unit,
+    onOpen: (Int) -> Unit, // a contents entry tapped: its chapter's first sentence
 ) {
     val sentences = view.data.sentences
     // Rows: chapter titles before their first sentence, paragraphs between them.
@@ -441,6 +446,22 @@ private fun ReaderText(
             }
         }
         if (from < sentences.size) paragraph(from until sentences.size)
+        out
+    }
+    // Contents entries: a short paragraph saying just the title of a later chapter -> that chapter's
+    // first sentence. Worked out once per opening, from what is already loaded.
+    val contentsTarget = remember(rows) {
+        fun norm(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
+        val chapters = view.data.chapters.groupBy { norm(it.title) }
+        val out = HashMap<Int, Int>()
+        rows.forEachIndexed { r, row ->
+            if (row !is ReaderRow.Paragraph || row.sentences.count() > 3) return@forEachIndexed
+            val text = row.sentences.joinToString(" ") { sentences[it].text }
+            if (text.length > 80) return@forEachIndexed
+            val key = norm(text)
+            if (key.isEmpty()) return@forEachIndexed
+            chapters[key]?.firstOrNull { it.firstSentence > row.sentences.last }?.let { out[r] = it.firstSentence }
+        }
         out
     }
     val rowOf = remember(rows) {
@@ -573,7 +594,7 @@ private fun ReaderText(
             // Book style: paragraphs indented and close together; otherwise a gap between them.
             verticalArrangement = Arrangement.spacedBy(if (look.indent) (look.fontSp * 0.2).dp else (look.fontSp * 0.6).dp),
         ) {
-            itemsIndexed(rows) { _, row ->
+            itemsIndexed(rows) { r, row ->
                 when (row) {
                     is ReaderRow.Heading -> Text(
                         row.title,
@@ -593,7 +614,15 @@ private fun ReaderText(
                         modifier = Modifier.fillMaxWidth().padding(vertical = (look.fontSp * 0.8).dp),
                     )
                     is ReaderRow.Paragraph -> {
-                        val text = buildAnnotatedString {
+                        val target = contentsTarget[r]
+                        val text = if (target != null) buildAnnotatedString {
+                            // A contents entry: in the accent colour, a tap opens its chapter.
+                            withLink(LinkAnnotation.Clickable("toc$r") { onOpen(target) }) {
+                                withStyle(SpanStyle(color = page.accent, background = if (current in row.sentences) highlight else Color.Unspecified)) {
+                                    append(row.sentences.joinToString(" ") { sentences[it].text })
+                                }
+                            }
+                        } else buildAnnotatedString {
                             for (i in row.sentences) {
                                 val shown = if (gap.isEmpty()) sentences[i].text else sentences[i].text.replace(" ", "$gap ")
                                 // A tap only marks where to start; the play button reads from there.
