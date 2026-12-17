@@ -35,11 +35,29 @@ object VoiceStore {
     data class Voice(val id: String, val label: String, val spoken: String, val sizeMb: Int)
 
     /** Who reads own books now, for "czyta …" under the title (stored subtitles say "czyta Piper"). */
-    fun readerLabel(): String = when (current.id) {
+    fun readerLabel(language: String = BookLanguage.POLISH): String = when (current.id) {
         GoogleTts.ID -> "czyta Google (${pl.caraudio.lektor.Settings.googleVoice})"
-        SystemVoice.ID -> "czyta głos systemowy"
-        else -> "czyta Piper"
+        SystemVoice.ID -> if (language == BookLanguage.ENGLISH) "czyta głos telefonu (angielski)" else "czyta głos systemowy"
+        else -> if (language != BookLanguage.ENGLISH) "czyta Piper"
+            else if (isReady(englishPiper().id)) "czyta Piper (angielski)" else "czyta głos telefonu (angielski)"
     }
+
+    /**
+     * Piper voices for English books (the Polish ones cannot read English). Not in the picker: an
+     * English book with a Piper voice chosen offers the one of the same kind. Open
+     * licences: Joe CC0, LJSpeech public domain.
+     */
+    val ENGLISH_PIPER = listOf(
+        Voice("en_US-joe-medium", "Angielski męski (Joe)", "angielski męski", 64),
+        Voice("en_US-ljspeech-high", "Angielski kobiecy (Linda)", "angielski kobiecy", 110),
+    )
+
+    /** The English Piper voice of the kind the user picked (male for Bass, female for Gosia). */
+    fun englishPiper(): Voice = if (SystemVoice.wantsMale()) ENGLISH_PIPER[0] else ENGLISH_PIPER[1]
+
+    /** A Piper voice is chosen and this English book is read by the phone's voice until the English one is downloaded. */
+    fun needsEnglishPiper(language: String): Boolean =
+        language == BookLanguage.ENGLISH && current.id != SystemVoice.ID && current.id != GoogleTts.ID && !isReady(englishPiper().id)
 
     /** Picked by the user after listening (2026-12-12); darkman was rejected (foreign accent). */
     val VOICES = listOf(
@@ -55,7 +73,7 @@ object VoiceStore {
     private val _states = MutableStateFlow<Map<String, State>>(emptyMap())
     val states: StateFlow<Map<String, State>> = _states
 
-    fun voice(id: String) = VOICES.find { it.id == id } ?: VOICES.first()
+    fun voice(id: String) = VOICES.find { it.id == id } ?: ENGLISH_PIPER.find { it.id == id } ?: VOICES.first()
 
     /** The voice books are read with now. */
     val current: Voice get() = voice(Settings.bookVoice)
@@ -69,7 +87,7 @@ object VoiceStore {
     private fun set(id: String, state: State) = _states.update { it + (id to state) }
 
     fun refresh(context: Context) {
-        VOICES.forEach { v ->
+        (VOICES + ENGLISH_PIPER).forEach { v ->
             if (state(v.id) !is State.Downloading) {
                 val ready = when (v.id) {
                     SystemVoice.ID -> true

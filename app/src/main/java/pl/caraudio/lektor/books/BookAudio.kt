@@ -39,6 +39,13 @@ object BookAudio {
         appContext = context.applicationContext
     }
 
+    /** Language of the book being read: an English book is read by a voice that speaks English. */
+    @Volatile private var language = BookLanguage.POLISH
+
+    private fun use(bookId: String) {
+        language = BookLanguage.of(bookId)
+    }
+
     @Synchronized
     private fun voice(): ReadingVoice {
         val wanted = VoiceStore.current.id
@@ -46,8 +53,14 @@ object BookAudio {
         voice?.let { if (it.name == key) return it }
         // Another voice was chosen: its timing differs, so the timelines start over too.
         release()
-        if (wanted == SystemVoice.ID) return SystemVoice(appContext).also { voice = it }
-        if (wanted == GoogleTts.ID) return GoogleVoice(appContext).also { voice = it }
+        if (wanted == SystemVoice.ID) return SystemVoice(appContext, language).also { voice = it }
+        if (wanted == GoogleTts.ID) return GoogleVoice(appContext, language).also { voice = it }
+        // The Polish Piper voices cannot read English: the English Piper voice of the same kind once
+        // downloaded, until then the phone's English voice.
+        if (language == BookLanguage.ENGLISH) {
+            val en = VoiceStore.dir(appContext, VoiceStore.englishPiper().id)
+            return (if (PiperVoice.isInstalled(en)) PiperVoice(en) else SystemVoice(appContext, language)).also { voice = it }
+        }
         val dir = VoiceStore.dir(appContext, wanted)
         if (!PiperVoice.isInstalled(dir)) throw java.io.IOException("Głos lektora nie jest pobrany")
         return PiperVoice(dir).also { voice = it }
@@ -67,16 +80,22 @@ object BookAudio {
     }
 
     /** Name of the reader as now chosen in Settings (voice and its options). */
-    fun wantedKey(): String = when (val wanted = VoiceStore.current.id) {
-        SystemVoice.ID -> SystemVoice.key()
-        GoogleTts.ID -> GoogleTts.key()
-        else -> wanted
+    fun wantedKey(lang: String = language): String = when (val wanted = VoiceStore.current.id) {
+        SystemVoice.ID -> SystemVoice.key(lang)
+        GoogleTts.ID -> GoogleTts.key(lang = lang)
+        else -> if (lang != BookLanguage.ENGLISH) wanted else VoiceStore.englishPiper().id.let { en ->
+            if (PiperVoice.isInstalled(VoiceStore.dir(appContext, en))) en else SystemVoice.key(lang)
+        }
     }
 
-    fun sampleRate(): Int = voice().sampleRate
+    @Synchronized
+    fun sampleRate(bookId: String): Int {
+        use(bookId)
+        return voice().sampleRate
+    }
 
     @Synchronized
-    private fun session(bookId: String): Session = voice().let { sessions.getOrPut(bookId) {
+    private fun session(bookId: String): Session = use(bookId).let { voice() }.let { sessions.getOrPut(bookId) {
         // One book at a time: an earlier one lets go of its stream and cache file.
         sessions.values.forEach { it.close() }
         sessions.clear()
@@ -148,6 +167,15 @@ object BookAudio {
      */
     @Synchronized
     fun readerView(bookId: String): ReaderView {
+        sessions[bookId]?.let { val r = voice().sampleRate * 2L; return ReaderView(it.data, it.timeline, r) }
+        val lang = BookLanguage.of(bookId)
+        // Another book playing in another language keeps its voice: this one is only looked at.
+        if (lang != language && sessions.isNotEmpty()) {
+            val r = voice().sampleRate * 2L
+            val data = OwnBooks.load(bookId)
+            return ReaderView(data, BookTimeline.load(data, File(OwnBooks.dir(bookId), "durations-${wantedKey(lang)}.bin"), r), r)
+        }
+        use(bookId)
         val v = voice()
         val bytesPerSecond = v.sampleRate * 2L
         sessions[bookId]?.let { return ReaderView(it.data, it.timeline, bytesPerSecond) }

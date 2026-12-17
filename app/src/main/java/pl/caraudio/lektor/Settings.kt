@@ -96,6 +96,11 @@ object Settings {
         get() = prefs.getString("book_voice", null) ?: "pl_PL-bass-high"
         set(value) = prefs.edit().putString("book_voice", value).apply()
 
+    /** Free libraries the search in "Dodaj książkę" looks in (names of BookSource); all at first. */
+    var bookSources: Set<String>
+        get() = prefs.getStringSet("book_sources", null) ?: BookSource.entries.map { it.name }.toSet()
+        set(value) = prefs.edit().putStringSet("book_sources", value).apply()
+
     /** Voice of the phone's TTS engine for the "Systemowy" reader (null: the engine's default). */
     var systemVoiceName: String?
         get() = prefs.getString("system_voice_name", null)

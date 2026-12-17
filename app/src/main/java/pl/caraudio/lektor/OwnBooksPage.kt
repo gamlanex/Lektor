@@ -1,6 +1,8 @@
 package pl.caraudio.lektor
 
 import android.net.Uri
+import androidx.compose.runtime.produceState
+import pl.caraudio.lektor.books.BookLanguage
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -99,6 +101,7 @@ fun OwnBooksPage(
     val voiceStates by VoiceStore.states.collectAsStateWithLifecycle()
     val voice = voiceStates[VoiceStore.current.id] ?: VoiceStore.State.Missing
     var importing by remember { mutableStateOf(false) }
+    var showAdd by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var refused by remember { mutableStateOf<String?>(null) }
     var toRemove by remember { mutableStateOf<Entry?>(null) }
@@ -142,6 +145,16 @@ fun OwnBooksPage(
             ),
         )
     }
+    if (showAdd) {
+        AddBookDialog(
+            onPickFile = { showAdd = false; openPicker() },
+            onClose = { showAdd = false },
+        )
+    }
+    // English books with a (Polish) Piper voice chosen: said plainly, with the English voice to download.
+    val languages by produceState(emptyMap<String, String>(), books) {
+        value = withContext(Dispatchers.IO) { books.associate { it.id to BookLanguage.of(OwnBooks.bookId(it.id)) } }
+    }
     val play = { e: Entry ->
         if (voice is VoiceStore.State.Ready) onPlay(e) else askVoice = true
     }
@@ -149,7 +162,7 @@ fun OwnBooksPage(
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(
-                onClick = { openPicker() },
+                onClick = { message = null; showAdd = true },
                 enabled = !importing,
                 colors = ButtonDefaults.buttonColors(containerColor = LektorColors.Books, contentColor = LektorColors.Surface),
             ) {
@@ -163,8 +176,14 @@ fun OwnBooksPage(
                 Spacer(Modifier.width(8.dp))
                 Text("Wczytuję…", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
             } else {
-                Text("EPUB, DOCX, TXT lub PDF z telefonu", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+                Text("plik z telefonu albo darmowa z internetu", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
             }
+        }
+        val englishVoice = VoiceStore.englishPiper()
+        val englishState = voiceStates[englishVoice.id] ?: VoiceStore.State.Missing
+        if (languages.values.any { VoiceStore.needsEnglishPiper(it) } || englishState is VoiceStore.State.Downloading) {
+            Spacer(Modifier.height(10.dp))
+            EnglishVoiceCard(englishVoice, englishState) { VoiceStore.download(context, englishVoice.id) }
         }
         message?.let {
             Spacer(Modifier.height(6.dp))
@@ -182,7 +201,7 @@ fun OwnBooksPage(
                 Text("Nie masz jeszcze własnych książek", color = LektorColors.Text)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Dodaj plik EPUB, DOCX, TXT lub PDF – lektor przeczyta go bez internetu.",
+                    "Dodaj plik z telefonu albo wybierz darmową książkę – lektor przeczyta ją bez internetu.",
                     color = LektorColors.TextDim,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -214,13 +233,16 @@ fun OwnBooksPage(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val lang = languages[e.id]
                             val details = listOfNotNull(
                                 e.subtitle.removeSuffix("czyta Piper").removeSuffix(" · ").ifBlank { null },
+                                if (lang == BookLanguage.ENGLISH) "po angielsku" else null,
+                                if (lang == BookLanguage.ENGLISH && VoiceStore.needsEnglishPiper(lang)) "czyta głos telefonu" else null,
                                 chapters?.let { "rozdz.: $it" },
                                 progress?.let { "${(it * 100).toInt()}%" },
                             ).joinToString(" · ")
                             if (details.isNotEmpty()) {
-                                Text(details, color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                Text(details, color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             if (progress != null && progress > 0f) {
                                 Spacer(Modifier.height(4.dp))
@@ -426,6 +448,46 @@ fun OwnBooksPage(
             },
             confirmButton = { TextButton(onClick = { chaptersOf = null }) { Text("Zamknij") } },
         )
+    }
+}
+
+/** An English book and a Polish Piper voice: who reads it now, and the English Piper voice to download. */
+@Composable
+private fun EnglishVoiceCard(voice: VoiceStore.Voice, state: VoiceStore.State, onDownload: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(LektorColors.Books.copy(alpha = 0.12f))
+            .padding(12.dp)
+    ) {
+        if (state is VoiceStore.State.Downloading) {
+            Text("Pobieram angielskiego lektora… ${(state.fraction * 100).toInt()}%", color = LektorColors.Text)
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { state.fraction },
+                modifier = Modifier.fillMaxWidth(),
+                color = LektorColors.Books,
+                trackColor = LektorColors.Books.copy(alpha = 0.15f),
+            )
+        } else {
+            Text(
+                if (state is VoiceStore.State.Failed) "Nie udało się pobrać angielskiego lektora: ${state.message}"
+                else "Masz książkę po angielsku. Polski lektor nie czyta po angielsku – do czasu pobrania " +
+                    "angielskiego lektora czyta ją głos telefonu.",
+                color = if (state is VoiceStore.State.Failed) LektorColors.Error else LektorColors.Text,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = onDownload) {
+                Icon(Icons.Rounded.Download, null, tint = LektorColors.Books, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (state is VoiceStore.State.Failed) "Spróbuj ponownie" else "Pobierz angielskiego lektora (${voice.sizeMb} MB)",
+                    color = LektorColors.Books,
+                )
+            }
+        }
     }
 }
 

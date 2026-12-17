@@ -23,6 +23,7 @@ object BookParser {
 
     private const val TXT_PART_CHARS = 15_000
     private const val MIN_CHAPTER_CHARS = 300
+    private const val SPLIT_MIN_CHARS = 20_000
     private const val MAX_ENTRY_BYTES = 20 * 1024 * 1024
 
     class UnsupportedBook(message: String) : Exception(message)
@@ -230,31 +231,71 @@ object BookParser {
         val author = tagText(opf, "dc:creator")?.let(::decodeEntities)?.trim().orEmpty()
 
         val manifest = mutableMapOf<String, String>()
+        // The EPUB 3 navigation document is the reader's own table of contents (links, not text):
+        // reading systems do not show it as a page, and read aloud it is a list of chapter names.
+        val navIds = mutableSetOf<String>()
         Regex("<item\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(opf).forEach { m ->
             val attrs = attributes(m.value)
             val id = attrs["id"]
             val href = attrs["href"]
             if (id != null && href != null) manifest[id] = href
+            if (id != null && attrs["properties"]?.split(' ')?.contains("nav") == true) navIds += id
         }
+        // linear="no": pages outside the reading order (pop-up notes, a second cover).
         val spine = Regex("<itemref\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(opf)
-            .mapNotNull { attributes(it.value)["idref"] }.toList()
+            .map { attributes(it.value) }
+            .filter { it["linear"]?.lowercase() != "no" && it["idref"] !in navIds }
+            .mapNotNull { it["idref"] }.toList()
         if (spine.isEmpty()) throw UnsupportedBook("EPUB bez spisu rozdziałów (spine)")
 
+        // Wolne Lektury put fundraising appeals between chapters as their own documents (fund0.xhtml…,
+        // support.xhtml); read aloud they would interrupt the book. The credits page (last.xhtml) stays.
+        val wolneLektury = opf.contains("wolnelektury", ignoreCase = true)
+        // Project Gutenberg EPUBs hold many chapters per document: split on headings (other books keep theirs).
+        val gutenberg = opf.contains("gutenberg.org", ignoreCase = true)
         val chapters = mutableListOf<BookChapter>()
         for (idref in spine) {
             val href = manifest[idref] ?: continue
+            if (wolneLektury && isWolneLekturyAppeal(href)) continue
+            // Their title page repeats author and title above a note and an ISBN; the book's own first
+            // page has the title again, and the credits page at the end keeps the note and licence.
+            if (wolneLektury && href.substringAfterLast('/').lowercase() == "title.xhtml") continue
             val path = resolve(base, URLDecoder.decode(href.substringBefore('#'), "UTF-8"))
-            val html = files[path]?.let { String(it, Charsets.UTF_8) } ?: continue
-            val text = htmlToText(html)
-            if (text.isBlank()) continue
-            val heading = Regex("(?is)<h[1-3][^>]*>(.*?)</h[1-3]>").find(html)?.groupValues?.get(1)
-                ?: tagText(html, "title")
-            val chapterTitle = heading?.let { htmlToText(it) }?.replace('\n', ' ')?.trim()
-                ?.takeIf { it.isNotEmpty() && it.length <= 100 } ?: "Rozdział ${chapters.size + 1}"
-            chapters += BookChapter(chapterTitle, text)
+            // Project Gutenberg's licence header and footer are boilerplate, not the book.
+            val html = files[path]?.let { String(it, Charsets.UTF_8) }
+                ?.replace(Regex("(?is)<(section|header|footer|div)\\b[^>]*\\bid=\"pg-(header|footer)\".*?</\\1>"), " ") ?: continue
+            for (part in if (gutenberg) splitOnHeadings(html) else listOf(html)) {
+                val text = htmlToText(part)
+                if (text.isBlank()) continue
+                val heading = Regex("(?is)<h[1-3][^>]*>(.*?)</h[1-3]>").find(part)?.groupValues?.get(1)
+                    ?: tagText(html, "title")
+                val chapterTitle = heading?.let { htmlToText(it) }?.replace('\n', ' ')?.trim()
+                    ?.takeIf { it.isNotEmpty() && it.length <= 100 } ?: "Rozdział ${chapters.size + 1}"
+                chapters += BookChapter(chapterTitle, withoutLeadingTitle(chapterTitle, text))
+            }
         }
         if (chapters.isEmpty()) throw UnsupportedBook("W tym EPUB nie ma tekstu do czytania")
         return LocalBook(title, author, foldTiny(chapters))
+    }
+
+    /**
+     * One big document holding many chapters (Project Gutenberg puts whole books in one or two files):
+     * split before each heading of the level that repeats most (at least three times). Ordinary EPUBs,
+     * one chapter per document, come back whole.
+     */
+    fun splitOnHeadings(html: String): List<String> {
+        if (html.length < SPLIT_MIN_CHARS) return listOf(html)
+        val level = (1..3).map { l -> l to Regex("(?i)<h$l\\b").findAll(html).count() }
+            .filter { it.second >= 3 }.maxByOrNull { it.second }?.first ?: return listOf(html)
+        val starts = Regex("(?i)<h$level\\b").findAll(html).map { it.range.first }.toList()
+        val parts = mutableListOf<String>()
+        // Text before the first heading (a title page, a motto) goes with the first chapter.
+        for ((i, start) in starts.withIndex()) {
+            val from = if (i == 0) 0 else start
+            val to = if (i + 1 < starts.size) starts[i + 1] else html.length
+            parts += html.substring(from, to)
+        }
+        return parts
     }
 
     /** Cover, table of contents, dedication...: too short to be a chapter, joined with the next one. */
@@ -293,6 +334,9 @@ object BookParser {
         return files
     }
 
+    fun isWolneLekturyAppeal(href: String): Boolean =
+        href.substringAfterLast('/').substringBefore('#').lowercase().let { it == "support.xhtml" || Regex("fund\\d+\\.x?html").matches(it) }
+
     private fun resolve(base: String, href: String): String {
         val parts = ArrayDeque<String>()
         (base + href).split('/').forEach { p ->
@@ -316,10 +360,34 @@ object BookParser {
 
     fun htmlToText(html: String): String {
         var s = html.replace(Regex("(?is)<(script|style|head)\\b[^>]*>.*?</\\1>"), " ")
+        // Line breaks in the source are only how the file was written (Gutenberg wraps every ~75
+        // letters): in HTML they are spaces. Real breaks come from <br> and block tags below.
+        s = s.replace(Regex("\\s+"), " ")
+        // Footnote markers ("elementarnych¹"): a link or superscript holding just a number or a star.
+        s = s.replace(NOTE_REF, "")
+        // Headings start their paragraph with a marker: the reader shows them as headings.
+        s = s.replace(Regex("(?i)<h[1-6]\\b[^>]*>"), "\n\n${Sentences.HEADING}")
         s = s.replace(Regex("(?i)<br\\s*/?>"), "\n")
         s = s.replace(Regex("(?i)</(p|div|h[1-6]|li|blockquote|tr|section|article|dd|dt)>"), "\n\n")
         s = s.replace(Regex("(?s)<[^>]+>"), "")
         return normalize(decodeEntities(s))
+    }
+
+    private val NOTE_REF = Regex(
+        "(?is)<a\\b[^>]*>\\s*(?:<sup\\b[^>]*>)?\\s*[\\[(]?(?:\\d{1,3}|\\*{1,3})[\\])]?\\s*(?:</sup>)?\\s*</a>" +
+            "|<sup\\b[^>]*>\\s*(?:<a\\b[^>]*>)?\\s*[\\[(]?(?:\\d{1,3}|\\*{1,3})[\\])]?\\s*(?:</a>)?\\s*</sup>",
+    )
+
+    /**
+     * The chapter's text without its first paragraph when that only repeats [title] (the reader shows
+     * the chapter title above the text already).
+     */
+    fun withoutLeadingTitle(title: String, text: String): String {
+        fun norm(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
+        val trimmed = text.trimStart()
+        val end = trimmed.indexOf("\n\n").let { if (it < 0) trimmed.length else it }
+        val first = trimmed.substring(0, end)
+        return if (norm(first).isNotEmpty() && norm(first) == norm(title)) trimmed.substring(end).trimStart() else text
     }
 
     private val NAMED = mapOf(

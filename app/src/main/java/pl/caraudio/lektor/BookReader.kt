@@ -101,7 +101,8 @@ private sealed class ReaderRow {
     object Break : ReaderRow() // scene break, "* * *"
 
     /** [indent]: book style indents every paragraph but the first after a title or a break. */
-    class Paragraph(val sentences: IntRange, val indent: Boolean) : ReaderRow()
+    /** [heading]: a heading inside the chapter ("Pierwszy dzień szkoły"), shown as one. */
+    class Paragraph(val sentences: IntRange, val indent: Boolean, val heading: Boolean = false) : ReaderRow()
 }
 
 /** Page colours; the first follows the app's theme. */
@@ -200,7 +201,8 @@ fun BookReader(
             Modifier
                 .fillMaxSize()
                 .background(page.background)
-                .safeDrawingPadding(),
+                .safeDrawingPadding()
+                .padding(bottom = dialogBottomOverlap()),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Wróć", tint = page.text) }
@@ -430,7 +432,9 @@ private fun ReaderText(
         val out = mutableListOf<ReaderRow>()
         val starts = view.data.chapters.associateBy { it.firstSentence }
         fun paragraph(range: IntRange) {
-            out += ReaderRow.Paragraph(range, indent = out.lastOrNull() is ReaderRow.Paragraph)
+            val heading = sentences[range.first].heading
+            val last = out.lastOrNull()
+            out += ReaderRow.Paragraph(range, indent = !heading && last is ReaderRow.Paragraph && !last.heading, heading = heading)
         }
         var from = 0
         for (i in sentences.indices) {
@@ -455,7 +459,7 @@ private fun ReaderText(
         val chapters = view.data.chapters.groupBy { norm(it.title) }
         val out = HashMap<Int, Int>()
         rows.forEachIndexed { r, row ->
-            if (row !is ReaderRow.Paragraph || row.sentences.count() > 3) return@forEachIndexed
+            if (row !is ReaderRow.Paragraph || row.heading || row.sentences.count() > 3) return@forEachIndexed
             val text = row.sentences.joinToString(" ") { sentences[it].text }
             if (text.length > 80) return@forEachIndexed
             // Exact title first ("Rozdział 12"), then without a page number at the end ("Rozdział 1 ..... 12").
@@ -639,7 +643,19 @@ private fun ReaderText(
                             }
                         }
                         Box {
-                            Text(text, style = if (look.indent && row.indent) indentedStyle else paragraphStyle)
+                            Text(
+                                text,
+                                style = when {
+                                    row.heading -> paragraphStyle.copy(
+                                        color = page.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    look.indent && row.indent -> indentedStyle
+                                    else -> paragraphStyle
+                                },
+                                modifier = if (row.heading) Modifier.fillMaxWidth().padding(top = (look.fontSp * 0.9).dp, bottom = (look.fontSp * 0.3).dp) else Modifier,
+                            )
                             // Bookmarked paragraph: a short accent bar in the left margin.
                             if (bookmarks.any { it in row.sentences }) {
                                 Box(

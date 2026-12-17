@@ -35,7 +35,7 @@ class PiperDataSource : BaseDataSource(true) {
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         val id = dataSpec.uri.host ?: throw IOException("Bad own book uri ${dataSpec.uri}")
-        val rate = BookAudio.sampleRate()
+        val rate = BookAudio.sampleRate(id)
         bytesPerSecond = rate * 2L
         val total = BookAudio.totalBytes(id)
         val declared = BookTimeline.evenOf(minOf(MAX_DATA, total + total / 7 + 60 * bytesPerSecond))

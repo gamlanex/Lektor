@@ -81,9 +81,12 @@ object OwnBooks {
     private fun isPdf(fileName: String, bytes: ByteArray) =
         fileName.endsWith(".pdf", ignoreCase = true) || (bytes.size > 4 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "%PDF")
 
+    fun add(fileName: String, bytes: ByteArray): Entry =
+        add(fileName, if (isPdf(fileName, bytes)) parsePdf(fileName, bytes) else BookParser.parse(fileName, bytes))
+
+    /** Stores a book already split into chapters (not from one file). */
     @Synchronized
-    fun add(fileName: String, bytes: ByteArray): Entry {
-        val book = if (isPdf(fileName, bytes)) parsePdf(fileName, bytes) else BookParser.parse(fileName, bytes)
+    fun add(fileName: String, book: LocalBook): Entry {
         val id = UUID.randomUUID().toString().take(8)
         val dir = dir(id).apply { mkdirs() }
         val chapters = JSONArray()

@@ -4,14 +4,19 @@ package pl.caraudio.lektor.books
  * One piece read out by Piper in one call; [paragraphEnd] gets a longer pause after it.
  * [breakBefore]: a scene break ("* * *") stands before it in the book - shown by the reader, not read out.
  */
-data class Sentence(val text: String, val paragraphEnd: Boolean, val breakBefore: Boolean = false) {
-    /** Flag digit in sentences.txt: bit 1 paragraph end, bit 2 scene break before ("0|"/"1|" stay as before). */
-    fun flag(): Char = '0' + ((if (paragraphEnd) 1 else 0) or (if (breakBefore) 2 else 0))
+data class Sentence(
+    val text: String,
+    val paragraphEnd: Boolean,
+    val breakBefore: Boolean = false,
+    val heading: Boolean = false, // a heading inside a chapter ("Pierwszy dzień szkoły"): shown as one
+) {
+    /** Flag digit in sentences.txt: bit 1 paragraph end, bit 2 scene break before, bit 4 heading ("0|"/"1|" stay as before). */
+    fun flag(): Char = '0' + ((if (paragraphEnd) 1 else 0) or (if (breakBefore) 2 else 0) or (if (heading) 4 else 0))
 
     companion object {
         fun fromLine(line: String): Sentence {
-            val bits = (line[0] - '0').coerceIn(0, 3)
-            return Sentence(line.substring(2), paragraphEnd = bits and 1 != 0, breakBefore = bits and 2 != 0)
+            val bits = (line[0] - '0').coerceIn(0, 7)
+            return Sentence(line.substring(2), paragraphEnd = bits and 1 != 0, breakBefore = bits and 2 != 0, heading = bits and 4 != 0)
         }
     }
 }
@@ -26,6 +31,9 @@ object Sentences {
 
     /** A scene break line as the importers write it (PDF: a centred line with no letters). */
     const val SCENE_BREAK = "* * *"
+
+    /** Starts a paragraph that is a heading in the book (written by [BookParser.htmlToText] for <h1>..<h6>). */
+    const val HEADING = '\u0001'
     // After a sentence end or at a line start: "* ", "* * * ", "*** " before a capital.
     private val INLINE_BREAK = Regex(
         "(?:(?<=[.!?…\"”»])\\s+|^[ \\t]*)(?:[*⁂#][ \\t]*){1,3}\\s+(?=[\\p{Lu}„\"«–—-])",
@@ -42,7 +50,19 @@ object Sentences {
         val paragraphs = text.replace(INLINE_BREAK, "\n$SCENE_BREAK\n")
             .split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
         var pendingBreak = false
-        for (paragraph in paragraphs) {
+        for (raw in paragraphs) {
+            val heading = raw.startsWith(HEADING)
+            val paragraph = raw.replace(HEADING.toString(), "").trim()
+            if (paragraph.isEmpty()) continue
+            if (heading && paragraph.any { it.isLetterOrDigit() }) {
+                // One piece, never joined with the text after it.
+                val pieces = if (paragraph.length > MAX_CHARS) cut(paragraph) else listOf(paragraph)
+                pieces.forEachIndexed { i, s ->
+                    out += Sentence(s, paragraphEnd = i == pieces.lastIndex, breakBefore = i == 0 && pendingBreak, heading = true)
+                }
+                pendingBreak = false
+                continue
+            }
             // A paragraph without letters ("*", "* * *", "***", "#", "~") is a scene break: marks the next sentence.
             if (paragraph == SCENE_BREAK || !paragraph.any { it.isLetterOrDigit() }) {
                 pendingBreak = out.isNotEmpty()

@@ -18,10 +18,10 @@ import java.util.concurrent.TimeUnit
  * Piper says oddly. Each sentence is synthesized to a WAV file and handed over as samples, so it plays
  * through the same live stream as Piper. Must not be created on the main thread (it waits for the engine).
  */
-class SystemVoice(context: Context) : ReadingVoice {
+class SystemVoice(context: Context, private val language: String = BookLanguage.POLISH) : ReadingVoice {
 
     /** Includes the chosen engine voice and pace: each has its own timing (and timing file). */
-    override val name: String = key()
+    override val name: String = key(language)
 
     private val dir = File(context.cacheDir, "system_tts").apply { mkdirs() }
     private val pending = ConcurrentHashMap<String, CountDownLatch>()
@@ -42,12 +42,14 @@ class SystemVoice(context: Context) : ReadingVoice {
             tts.shutdown()
             throw IOException("Systemowy lektor nie działa")
         }
-        val lang = tts.setLanguage(Locale("pl", "PL"))
+        val english = language == BookLanguage.ENGLISH
+        val lang = tts.setLanguage(if (english) Locale.US else Locale("pl", "PL"))
         if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
             tts.shutdown()
-            throw IOException("Systemowy lektor nie ma polskiego głosu")
+            throw IOException(if (english) "Systemowy lektor nie ma angielskiego głosu" else "Systemowy lektor nie ma polskiego głosu")
         }
-        applyChoice(tts, Settings.systemVoiceName, Settings.systemVoiceRate)
+        // The voice picked in settings is a Polish one: an English book keeps the engine's English voice.
+        applyChoice(tts, if (english) englishVoice(tts) else Settings.systemVoiceName, Settings.systemVoiceRate)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String) = Unit
             override fun onDone(utteranceId: String) {
@@ -66,7 +68,7 @@ class SystemVoice(context: Context) : ReadingVoice {
             }
         })
         // The engine decides the format: learn it from a short probe.
-        sampleRate = synthesize("Dzień dobry.").first.takeIf { it > 0 }
+        sampleRate = synthesize(if (english) "Good morning." else "Dzień dobry.").first.takeIf { it > 0 }
             ?: run { tts.shutdown(); throw IOException("Systemowy lektor nie mówi") }
     }
 
@@ -106,7 +108,26 @@ class SystemVoice(context: Context) : ReadingVoice {
         const val ID = "system"
 
         /** Name of the system reader as now chosen in Settings (voice + pace). */
-        fun key(): String {
+        // Google's engine voices (the names stay the same across versions).
+        private val MALE_ENGLISH = listOf("en-us-x-iom-local", "en-us-x-iol-local", "en-us-x-tpd-local", "en-gb-x-gbd-local", "en-gb-x-rjs-local")
+        private val FEMALE_ENGLISH = listOf("en-us-x-sfg-local", "en-us-x-tpc-local", "en-us-x-iog-local", "en-gb-x-gba-local")
+        private val FEMALE_POLISH = setOf("pl-pl-x-oda-local", "pl-pl-x-zfg-local", "pl-pl-x-afb-local", "pl-pl-x-oda-network", "pl-pl-x-zfg-network", "pl-pl-x-afb-network")
+
+        /** An English book keeps the reader the user picked male or female: Gosia or a female system voice -> female. */
+        fun wantsMale(): Boolean = when (Settings.bookVoice) {
+            "pl_PL-gosia-medium" -> false
+            ID -> Settings.systemVoiceName !in FEMALE_POLISH
+            else -> true
+        }
+
+        /** Name of an installed English voice of the wanted kind, or null for the engine's own choice. */
+        private fun englishVoice(tts: TextToSpeech): String? {
+            val installed = runCatching { tts.voices?.filter { !it.isNetworkConnectionRequired }?.map { it.name }?.toSet() }.getOrNull().orEmpty()
+            return (if (wantsMale()) MALE_ENGLISH else FEMALE_ENGLISH).firstOrNull { it in installed }
+        }
+
+        fun key(language: String = BookLanguage.POLISH): String {
+            if (language == BookLanguage.ENGLISH) return "$ID-en-${if (wantsMale()) "m" else "f"}-${Math.round(Settings.systemVoiceRate * 100)}"
             val voice = Settings.systemVoiceName?.replace(Regex("[^A-Za-z0-9]"), "_") ?: "default"
             return "$ID-$voice-${Math.round(Settings.systemVoiceRate * 100)}"
         }

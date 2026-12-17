@@ -65,6 +65,92 @@ class BookParserTest {
     }
 
     @Test
+    fun wolneLekturyAppealsAreLeftOutButCreditsStay() {
+        val epub = zip(
+            "mimetype" to "application/epub+zip",
+            "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="EPUB/content.opf"/></rootfiles></container>""",
+            "EPUB/content.opf" to """
+                <package><metadata><dc:title>Lalka</dc:title><dc:publisher>Fundacja Wolne Lektury</dc:publisher></metadata>
+                <manifest>
+                  <item id="logo" href="logo_wolnelektury.png"/>
+                  <item id="p1" href="part1.xhtml"/><item id="f0" href="fund0.xhtml"/>
+                  <item id="p2" href="part2.xhtml"/><item id="s" href="support.xhtml"/><item id="l" href="last.xhtml"/>
+                </manifest>
+                <spine><itemref idref="p1"/><itemref idref="f0"/><itemref idref="p2"/><itemref idref="s"/><itemref idref="l"/></spine></package>
+            """.trimIndent(),
+            "EPUB/logo_wolnelektury.png" to "png",
+            "EPUB/part1.xhtml" to "<html><body><h2>I. Pierwszy</h2><p>$para</p></body></html>",
+            "EPUB/fund0.xhtml" to "<html><body><p>Wolne Lektury nie mają stałego finansowania. $para</p></body></html>",
+            "EPUB/part2.xhtml" to "<html><body><h2>II. Drugi</h2><p>$para</p></body></html>",
+            "EPUB/support.xhtml" to "<html><body><h2>Wesprzyj Wolne Lektury!</h2><p>$para</p></body></html>",
+            "EPUB/last.xhtml" to "<html><body><h2>Strona redakcyjna</h2><p>Licencja. $para</p></body></html>",
+        )
+        val book = BookParser.parse("lalka.epub", epub)
+        assertEquals(listOf("I. Pierwszy", "II. Drugi", "Strona redakcyjna"), book.chapters.map { it.title })
+        assertTrue(book.chapters.none { "finansowania" in it.text })
+    }
+
+    @Test
+    fun gutenbergBoilerplateIsDroppedAndBigDocumentsSplitOnHeadings() {
+        val chapter = { n: String -> "<h2>KSIĘGA $n.</h2><p>${para.repeat(16)}</p>" }
+        val epub = zip(
+            "mimetype" to "application/epub+zip",
+            "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""",
+            "OEBPS/content.opf" to """
+                <package><metadata><dc:title>Pan Tadeusz</dc:title><dc:source>https://www.gutenberg.org/files/31536</dc:source></metadata>
+                <manifest><item id="a" href="a.xhtml"/><item id="b" href="b.xhtml"/></manifest>
+                <spine><itemref idref="a"/><itemref idref="b"/></spine></package>
+            """.trimIndent(),
+            "OEBPS/a.xhtml" to "<html><body><header class=\"pg-boilerplate\" id=\"pg-header\"><h2>The Project Gutenberg eBook of Pan Tadeusz</h2>" +
+                "<div>licence</div></header>" + listOf("PIERWSZA", "DRUGA", "TRZECIA").joinToString("") { chapter(it) } + "</body></html>",
+            "OEBPS/b.xhtml" to "<html><body><footer id=\"pg-footer\"><h2>THE FULL PROJECT GUTENBERG LICENSE</h2><p>${para.repeat(5)}</p></footer></body></html>",
+        )
+        val book = BookParser.parse("pg31536.epub", epub)
+        assertEquals(listOf("KSIĘGA PIERWSZA.", "KSIĘGA DRUGA.", "KSIĘGA TRZECIA."), book.chapters.map { it.title })
+        assertTrue(book.chapters.none { "Gutenberg" in it.text || "licence" in it.text })
+    }
+
+    @Test
+    fun headingsAreMarkedAndFootnoteNumbersDropped() {
+        val text = BookParser.htmlToText(
+            "<h2>Październik</h2><h3>Pierwszy dzień szkoły</h3>" +
+                "<p>Do szkół elementarnych<a class=\"anchor\" href=\"annotations.xhtml#a1\"><sup>1</sup></a> chodzą chłopcy.</p>",
+        )
+        val body = BookParser.withoutLeadingTitle("Październik", text)
+        val s = Sentences.split(body)
+        assertEquals(listOf("Pierwszy dzień szkoły", "Do szkół elementarnych chodzą chłopcy."), s.map { it.text })
+        assertEquals(listOf(true, false), s.map { it.heading })
+        assertEquals(s, s.map { Sentence.fromLine("${it.flag()}|${it.text}") })
+    }
+
+    @Test
+    fun navigationDocumentAndNonLinearPagesAreNotRead() {
+        val toc = (1..12).joinToString("") { "<li><a href=\"c.xhtml#r$it\">Rozdział $it Tytuł rozdziału numer $it</a></li>" }
+        val epub = zip(
+            "mimetype" to "application/epub+zip",
+            "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="EPUB/content.opf"/></rootfiles></container>""",
+            "EPUB/content.opf" to """
+                <package><metadata><dc:title>Alicja</dc:title></metadata>
+                <manifest><item id="nav" href="nav.xhtml" properties="nav"/><item id="c" href="c.xhtml"/><item id="n" href="notes.xhtml"/></manifest>
+                <spine><itemref idref="nav"/><itemref idref="c"/><itemref idref="n" linear="no"/></spine></package>
+            """.trimIndent(),
+            "EPUB/nav.xhtml" to "<html><body><nav><h1>Spis treści</h1><ol>$toc</ol></nav></body></html>",
+            "EPUB/c.xhtml" to "<html><body><h2>Rozdział 1</h2><p>$para</p></body></html>",
+            "EPUB/notes.xhtml" to "<html><body><h2>Przypisy</h2><p>$para</p></body></html>",
+        )
+        val book = BookParser.parse("alicja.epub", epub)
+        assertEquals(listOf("Rozdział 1"), book.chapters.map { it.title })
+    }
+
+    @Test
+    fun appealFileNamesCountOnlyInWolneLekturyBooks() {
+        assertTrue(BookParser.isWolneLekturyAppeal("fund12.xhtml"))
+        assertTrue(BookParser.isWolneLekturyAppeal("EPUB/support.xhtml"))
+        assertTrue(!BookParser.isWolneLekturyAppeal("fundusze.xhtml"))
+        assertTrue(!BookParser.isWolneLekturyAppeal("part3.xhtml"))
+    }
+
+    @Test
     fun htmlToTextKeepsParagraphs() {
         assertEquals("Jeden.\n\nDwa\ntrzy.", BookParser.htmlToText("<p>Jeden.</p><p>Dwa<br/>trzy.</p>"))
     }

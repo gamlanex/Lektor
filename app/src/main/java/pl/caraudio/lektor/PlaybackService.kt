@@ -2513,7 +2513,7 @@ class PlaybackService : MediaLibraryService() {
      * [group] puts the item under a heading in Android Auto. Progress is shown as a bar on the tile.
      */
     private fun playable(entry: Entry, number: Int?, streamUrl: String? = null, group: String? = null): MediaItem {
-        val e = if (OwnBooks.isOwn(entry.id)) entry.copy(subtitle = entry.subtitle.replace("czyta Piper", VoiceStore.readerLabel())) else entry
+        val e = if (OwnBooks.isOwn(entry.id)) entry.copy(subtitle = entry.subtitle.replace("czyta Piper", VoiceStore.readerLabel(pl.caraudio.lektor.books.BookLanguage.of(OwnBooks.bookId(entry.id))))) else entry
         val youTube = YouTube.isYouTube(e)
         val uri = streamUrl ?: if (youTube) null else e.uri.ifEmpty { null }
         val extras = Bundle().apply {

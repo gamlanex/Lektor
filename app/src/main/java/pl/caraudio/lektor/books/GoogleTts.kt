@@ -69,8 +69,8 @@ object GoogleTts {
     val hasKey: Boolean get() = Settings.googleTtsKey.isNotBlank()
 
     /** Name of the reader as now chosen (voice + pace): its cache folder and timing file ("-p": read by paragraphs). */
-    fun key(voice: String = Settings.googleVoice, rate: Float = Settings.googleRate) =
-        "$ID-$voice-${Math.round(rate * 100)}-p"
+    fun key(voice: String = Settings.googleVoice, rate: Float = Settings.googleRate, lang: String = BookLanguage.POLISH) =
+        "$ID-$voice-${Math.round(rate * 100)}-p" + if (lang == BookLanguage.ENGLISH) "-en" else ""
 
     /** Recordings made sentence by sentence (before 2026-12-13) are not used any more. */
     private fun dropOldCache() {
@@ -118,7 +118,7 @@ object GoogleTts {
      * Samples of [text] in the reader [key] (from the cache, or fetched and cached), or null when Google
      * cannot be asked now (no key, over the allowance, no signal) - the caller reads it another way.
      */
-    fun samples(key: String, voice: String, rate: Float, text: String): FloatArray? {
+    fun samples(key: String, voice: String, rate: Float, text: String, lang: String = BookLanguage.POLISH): FloatArray? {
         cached(key, text)?.let { return it }
         if (!hasKey || !withinLimit(text.length)) return null
         if (System.currentTimeMillis() - failedAt < BACKOFF_MS) return null
@@ -127,7 +127,7 @@ object GoogleTts {
         synchronized(lock) {
             try {
                 cached(key, text)?.let { return it }
-                val pcm = fetch(voice, rate, text)
+                val pcm = fetch(voice, rate, text, lang = lang)
                 val f = fileFor(key, text)
                 f.parentFile?.mkdirs()
                 val tmp = File(f.path + ".tmp")
@@ -153,10 +153,11 @@ object GoogleTts {
     class QuotaOrKeyException(message: String) : IOException(message)
 
     /** One request: 16-bit mono PCM at [SAMPLE_RATE] (the WAV header is dropped). */
-    private fun fetch(voice: String, rate: Float, text: String, apiKey: String = Settings.googleTtsKey): ByteArray {
+    private fun fetch(voice: String, rate: Float, text: String, apiKey: String = Settings.googleTtsKey, lang: String = BookLanguage.POLISH): ByteArray {
+        val code = if (lang == BookLanguage.ENGLISH) "en-US" else "pl-PL"
         val body = JSONObject().apply {
             put("input", JSONObject().put("text", text))
-            put("voice", JSONObject().put("languageCode", "pl-PL").put("name", "pl-PL-Chirp3-HD-$voice"))
+            put("voice", JSONObject().put("languageCode", code).put("name", "$code-Chirp3-HD-$voice"))
             put("audioConfig", JSONObject().apply {
                 put("audioEncoding", "LINEAR16")
                 put("sampleRateHertz", SAMPLE_RATE)
@@ -177,7 +178,7 @@ object GoogleTts {
                 // A voice that does not take a pace: once more without it, and never again.
                 if (response.code == 400 && text2.contains("speaking", ignoreCase = true) && !rateUnsupported && rate != 1.0f) {
                     rateUnsupported = true
-                    return fetch(voice, rate, text, apiKey)
+                    return fetch(voice, rate, text, apiKey, lang)
                 }
                 val msg = runCatching { JSONObject(text2).getJSONObject("error").getString("message") }.getOrDefault(text2.take(200))
                 if (response.code == 403 || response.code == 429 || response.code == 401) throw QuotaOrKeyException("HTTP ${response.code}: $msg")
@@ -239,7 +240,7 @@ object GoogleTts {
     /** Recounts how much of [bookId] is ready (for the card); call off the main thread. */
     fun refreshReady(bookId: String) {
         val data = runCatching { OwnBooks.load(bookId) }.getOrNull() ?: return
-        val key = key()
+        val key = key(lang = BookLanguage.of(bookId))
         val total = data.sentences.size.coerceAtLeast(1)
         val done = Paragraphs.groups(data.sentences).filter { isCached(key, Paragraphs.text(data.sentences, it)) }.sumOf { it.count() }
         _ready.update { it + (bookId to done.toFloat() / total) }
@@ -258,7 +259,7 @@ object GoogleTts {
     /** Bytes the recordings of [bookId] take in the current voice. */
     fun sizeBytes(bookId: String): Long {
         val data = runCatching { OwnBooks.load(bookId) }.getOrNull() ?: return 0
-        return groupFiles(data, key()).distinct().sumOf { it.length() }
+        return groupFiles(data, key(lang = BookLanguage.of(bookId))).distinct().sumOf { it.length() }
     }
 
     /**
@@ -275,15 +276,16 @@ object GoogleTts {
                 val data = OwnBooks.load(bookId)
                 val voice = Settings.googleVoice
                 val rate = Settings.googleRate
-                val key = key(voice, rate)
+                val lang = BookLanguage.of(bookId)
+                val key = key(voice, rate, lang)
                 val total = data.sentences.size.coerceAtLeast(1)
                 var done = 0
                 for ((n, group) in Paragraphs.groups(data.sentences).withIndex()) {
-                    if (stop.get() || key != key()) break
+                    if (stop.get() || key != key(lang = lang)) break
                     if (wifiOnly && Offline.onMeteredNetwork(appContext)) break
                     val text = Paragraphs.text(data.sentences, group)
                     if (!isCached(key, text)) {
-                        if (samples(key, voice, rate, text) == null) break
+                        if (samples(key, voice, rate, text, lang) == null) break
                     }
                     done += group.count()
                     if (n % 5 == 0 || done == total) _ready.update { it + (bookId to done.toFloat() / total) }
@@ -307,7 +309,7 @@ object GoogleTts {
     fun delete(bookId: String) {
         stop(bookId)
         val data = runCatching { OwnBooks.load(bookId) }.getOrNull() ?: return
-        groupFiles(data, key()).forEach { it.delete() }
+        groupFiles(data, key(lang = BookLanguage.of(bookId))).forEach { it.delete() }
         _ready.update { it + (bookId to 0f) }
     }
 }
@@ -316,15 +318,15 @@ object GoogleTts {
  * The "Google" reader: Chirp 3 HD sentences (cached), and where Google cannot be asked (no signal,
  * allowance used up) the phone's own voice reads that sentence instead of silence.
  */
-class GoogleVoice(private val context: Context) : ReadingVoice {
+class GoogleVoice(private val context: Context, private val language: String = BookLanguage.POLISH) : ReadingVoice {
     private val voice = Settings.googleVoice
     private val rate = Settings.googleRate
-    override val name: String = GoogleTts.key(voice, rate)
+    override val name: String = GoogleTts.key(voice, rate, language)
     override val sampleRate: Int = GoogleTts.SAMPLE_RATE
     private var fallback: SystemVoice? = null
 
     @Synchronized
-    private fun fallback(): Synth? = (fallback ?: runCatching { SystemVoice(context) }.getOrNull()?.also { fallback = it })?.asSynth()
+    private fun fallback(): Synth? = (fallback ?: runCatching { SystemVoice(context, language) }.getOrNull()?.also { fallback = it })?.asSynth()
 
     // The paragraph read last, already cut into its sentences (the next ones come from it).
     private var lastGroup: IntRange? = null
@@ -366,7 +368,7 @@ class GoogleVoice(private val context: Context) : ReadingVoice {
     /** Google's audio for [text], waiting out a short gap in signal while enough is made ahead; null = read it otherwise. */
     private fun fetchOrWait(text: String): FloatArray? {
         while (true) {
-            GoogleTts.samples(name, voice, rate, text)?.let { return it }
+            GoogleTts.samples(name, voice, rate, text, language)?.let { return it }
             if (!GoogleTts.hasKey || !GoogleTts.withinLimit(text.length)) break
             // No signal (a tunnel): wait while enough is made ahead; the backup voice reads only
             // when the made part is running out, so it does not fill the whole reserve.
