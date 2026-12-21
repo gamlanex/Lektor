@@ -23,6 +23,7 @@ class PiperVoice(private val dir: File, private val rate: Float = 1f) : ReadingV
     override fun asSynth(): Synth = object : Synth {
         override val sampleRate: Int get() = this@PiperVoice.sampleRate
         override fun generate(text: String, threads: Int) = this@PiperVoice.generate(text, threads, rate)
+        override val pauseScale: Float get() = 1f / rate
     }
 
     @get:Synchronized

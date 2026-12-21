@@ -597,7 +597,8 @@ fun BookVoicePicker(
             Spacer(Modifier.height(6.dp))
             Text("Tempo lektora", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
             androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(0.8f to "wolno", 0.9f to "wolniej", 1.0f to "normalnie", 1.1f to "szybciej").forEach { (r, label) ->
+                // Piper's own pace is brisk: even 0.8–0.9 sounded too fast (user, 2026-12-21).
+                listOf(0.55f to "bardzo wolno", 0.65f to "wolno", 0.75f to "wolniej", 1.0f to "normalnie").forEach { (r, label) ->
                     androidx.compose.material3.FilterChip(
                         selected = piperRate == r,
                         onClick = { onPiper(r) },

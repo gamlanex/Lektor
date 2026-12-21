@@ -12,6 +12,9 @@ import kotlin.math.min
 interface Synth {
     val sampleRate: Int
     fun generate(text: String, threads: Int): FloatArray
+
+    /** Pauses between sentences grow with a slower pace (Piper), so slow reading does not feel rushed. */
+    val pauseScale: Float get() = 1f
 }
 
 /** A voice that reads sentence [i] together with its neighbours (Google: whole paragraphs). */
@@ -89,7 +92,7 @@ class SpeechStream(
                 lastThreads = threads
                 val sentence = sentences[i]
                 val piece = (synth as? ContextSynth)?.generateAt(sentences, i, threads)
-                    ?: Piece(synth.generate(sentence.text, threads), sentence.pauseMs())
+                    ?: Piece(synth.generate(sentence.text, threads), (sentence.pauseMs() * synth.pauseScale).toInt())
                 val bytes = pcm16(piece.samples, (sampleRate * piece.pauseMs / 1000).toInt())
                 synchronized(lock) {
                     if (closed) return
