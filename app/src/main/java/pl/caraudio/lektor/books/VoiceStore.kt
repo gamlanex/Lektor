@@ -63,6 +63,11 @@ object VoiceStore {
     val VOICES = listOf(
         Voice("pl_PL-bass-high", "Męski (Bass)", "męski", 110),
         Voice("pl_PL-gosia-medium", "Kobiecy (Gosia)", "kobiecy", 64),
+        // Newer Polish voices by WitoldG (MIT, ~10 h of speech each), to compare by ear (2026-12-21).
+        Voice("pl_PL-meski_wg_glos-medium", "Męski WG", "męski WG", 64),
+        Voice("pl_PL-zenski_wg_glos-medium", "Kobiecy WG", "kobiecy WG", 64),
+        Voice("pl_PL-jarvis_wg_glos-medium", "Męski (Jarvis)", "Jarvis", 64),
+        Voice("pl_PL-justyna_wg_glos-medium", "Kobiecy (Justyna)", "Justyna", 64),
         // The phone's own TTS (nothing to download): a backup for words Piper says oddly.
         Voice(SystemVoice.ID, "Systemowy (Android)", "systemowy", 0),
         // Google Cloud Chirp 3 HD from the user's private project: ready once its key is entered.

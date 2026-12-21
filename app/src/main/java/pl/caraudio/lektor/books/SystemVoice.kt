@@ -115,7 +115,7 @@ class SystemVoice(context: Context, private val language: String = BookLanguage.
 
         /** An English book keeps the reader the user picked male or female: Gosia or a female system voice -> female. */
         fun wantsMale(): Boolean = when (Settings.bookVoice) {
-            "pl_PL-gosia-medium" -> false
+            "pl_PL-gosia-medium", "pl_PL-zenski_wg_glos-medium", "pl_PL-justyna_wg_glos-medium" -> false
             ID -> Settings.systemVoiceName !in FEMALE_POLISH
             else -> true
         }
