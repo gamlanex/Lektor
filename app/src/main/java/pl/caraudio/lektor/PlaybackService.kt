@@ -281,6 +281,8 @@ class PlaybackService : MediaLibraryService() {
             .build()
         player.addListener(PositionKeeper())
         publishOwnBookPlayhead()
+        // The reader's pitch (Settings, "Ton"): follows a change at once.
+        scope.launch { Settings.bookPitchFlow.collect { applyBookPitch() } }
 
         session = MediaLibrarySession.Builder(this, WheelButtonsPlayer(player), Callback())
             .setCustomLayout(customLayout())
@@ -1032,6 +1034,7 @@ class PlaybackService : MediaLibraryService() {
 
         /** A book queued after a spoken reply starts at 0; jump to where it was left. */
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            applyBookPitch()
             publishPlayheadNow()
             session.setCustomLayout(customLayout())
             val id = mediaItem?.mediaId ?: return
@@ -2213,6 +2216,14 @@ class PlaybackService : MediaLibraryService() {
         val end = if (player.duration == C.TIME_UNSET) Long.MAX_VALUE else (player.duration - 5_000L).coerceAtLeast(0)
         player.seekTo((player.currentPosition + minutes * 60_000L).coerceIn(0, end))
         Diag.log("Jump ${if (minutes > 0) "+" else ""}$minutes min in $id")
+    }
+
+    /** Own books in the pitch chosen in Settings; everything else (podcasts, YouTube, replies) as it is. */
+    private fun applyBookPitch() {
+        val id = player.currentMediaItem?.mediaId.orEmpty()
+        val pitch = if (OwnBooks.isOwn(id)) Settings.bookPitch else 1f
+        val now = player.playbackParameters
+        if (now.pitch != pitch) player.playbackParameters = PlaybackParameters(now.speed, pitch)
     }
 
     private fun nextSpeed() {

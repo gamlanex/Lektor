@@ -541,6 +541,7 @@ private fun clock(ms: Long): String {
 }
 
 /** Settings: which Piper voice reads own books; a voice not on the phone offers its download. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun BookVoicePicker(
     selected: String,
@@ -587,6 +588,19 @@ fun BookVoicePicker(
             }
             if (v.id == GoogleTts.ID && selected == GoogleTts.ID) {
                 GoogleVoiceOptions(googleKey, googleVoice, googleRate, onGoogle)
+            }
+        }
+        // Deeper reader: the player lowers the pitch of books only (any voice), keeping the pace.
+        val pitch by Settings.bookPitchFlow.collectAsStateWithLifecycle()
+        Spacer(Modifier.height(6.dp))
+        Text("Ton lektora", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(1f to "normalny", 0.93f to "niżej", 0.86f to "dużo niżej").forEach { (p, label) ->
+                androidx.compose.material3.FilterChip(
+                    selected = pitch == p,
+                    onClick = { Settings.bookPitch = p },
+                    label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+                )
             }
         }
     }

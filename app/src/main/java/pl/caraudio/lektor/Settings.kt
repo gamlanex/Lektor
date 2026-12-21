@@ -17,6 +17,19 @@ object Settings {
         prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
     }
 
+    /**
+     * Pitch of the reader of own books (1 = as the voice is; lower = deeper), set by the player for
+     * books only, not podcasts or YouTube. A flow, so the player follows a change at once.
+     */
+    private val _bookPitch by lazy { kotlinx.coroutines.flow.MutableStateFlow(prefs.getFloat("book_pitch", 1f)) }
+    val bookPitchFlow: kotlinx.coroutines.flow.StateFlow<Float> get() = _bookPitch
+    var bookPitch: Float
+        get() = _bookPitch.value
+        set(value) {
+            prefs.edit().putFloat("book_pitch", value).apply()
+            _bookPitch.value = value
+        }
+
     var provider: Provider
         get() = runCatching { Provider.valueOf(prefs.getString("provider", null)!!) }.getOrDefault(Provider.OPENAI)
         set(value) = prefs.edit().putString("provider", value.name).apply()
