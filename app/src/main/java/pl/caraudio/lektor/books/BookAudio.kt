@@ -2,6 +2,7 @@ package pl.caraudio.lektor.books
 
 import android.content.Context
 import android.util.Log
+import pl.caraudio.lektor.Settings
 import java.io.File
 
 /**
@@ -59,11 +60,11 @@ object BookAudio {
         // downloaded, until then the phone's English voice.
         if (language == BookLanguage.ENGLISH) {
             val en = VoiceStore.dir(appContext, VoiceStore.englishPiper().id)
-            return (if (PiperVoice.isInstalled(en)) PiperVoice(en) else SystemVoice(appContext, language)).also { voice = it }
+            return (if (PiperVoice.isInstalled(en)) PiperVoice(en, Settings.piperRate) else SystemVoice(appContext, language)).also { voice = it }
         }
         val dir = VoiceStore.dir(appContext, wanted)
         if (!PiperVoice.isInstalled(dir)) throw java.io.IOException("Głos lektora nie jest pobrany")
-        return PiperVoice(dir).also { voice = it }
+        return PiperVoice(dir, Settings.piperRate).also { voice = it }
     }
 
     // The stream being read now, for [bufferAheadMs] (read without the lock: a stream's own
@@ -83,8 +84,8 @@ object BookAudio {
     fun wantedKey(lang: String = language): String = when (val wanted = VoiceStore.current.id) {
         SystemVoice.ID -> SystemVoice.key(lang)
         GoogleTts.ID -> GoogleTts.key(lang = lang)
-        else -> if (lang != BookLanguage.ENGLISH) wanted else VoiceStore.englishPiper().id.let { en ->
-            if (PiperVoice.isInstalled(VoiceStore.dir(appContext, en))) en else SystemVoice.key(lang)
+        else -> if (lang != BookLanguage.ENGLISH) PiperVoice.key(wanted, Settings.piperRate) else VoiceStore.englishPiper().id.let { en ->
+            if (PiperVoice.isInstalled(VoiceStore.dir(appContext, en))) PiperVoice.key(en, Settings.piperRate) else SystemVoice.key(lang)
         }
     }
 

@@ -553,6 +553,8 @@ fun BookVoicePicker(
     googleVoice: String,
     googleRate: Float,
     onGoogle: (String, String, Float) -> Unit,
+    piperRate: Float,
+    onPiper: (Float) -> Unit,
 ) {
     val context = LocalContext.current
     val states by VoiceStore.states.collectAsStateWithLifecycle()
@@ -588,6 +590,20 @@ fun BookVoicePicker(
             }
             if (v.id == GoogleTts.ID && selected == GoogleTts.ID) {
                 GoogleVoiceOptions(googleKey, googleVoice, googleRate, onGoogle)
+            }
+        }
+        // Pace of the Piper voices (the system and Google voices have theirs above).
+        if (selected != SystemVoice.ID && selected != GoogleTts.ID) {
+            Spacer(Modifier.height(6.dp))
+            Text("Tempo lektora", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0.8f to "wolno", 0.9f to "wolniej", 1.0f to "normalnie", 1.1f to "szybciej").forEach { (r, label) ->
+                    androidx.compose.material3.FilterChip(
+                        selected = piperRate == r,
+                        onClick = { onPiper(r) },
+                        label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+                    )
+                }
             }
         }
         // Deeper reader: the player lowers the pitch of books only (any voice), keeping the pace.

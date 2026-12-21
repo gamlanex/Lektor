@@ -390,7 +390,7 @@ fun LektorScreen(controller: MediaController?) {
                 aiOn = Settings.hasApiKey
                 showSettings = false
             },
-            onBookVoice = { id, systemVoice, systemRate, googleVoice, googleRate ->
+            onBookVoice = { id, systemVoice, systemRate, googleVoice, googleRate, piperRate ->
                 // The service switches (and keeps the place of a book playing now).
                 val c = currentController
                 if (c != null) {
@@ -402,6 +402,7 @@ fun LektorScreen(controller: MediaController?) {
                             putFloat(PlaybackService.EXTRA_SYSTEM_RATE, systemRate)
                             putString(PlaybackService.EXTRA_GOOGLE_VOICE, googleVoice)
                             putFloat(PlaybackService.EXTRA_GOOGLE_RATE, googleRate)
+                            putFloat(PlaybackService.EXTRA_PIPER_RATE, piperRate)
                         },
                     )
                 } else {
@@ -410,6 +411,7 @@ fun LektorScreen(controller: MediaController?) {
                     Settings.systemVoiceRate = systemRate
                     Settings.googleVoice = googleVoice
                     Settings.googleRate = googleRate
+                    Settings.piperRate = piperRate
                 }
             },
         )
@@ -744,10 +746,11 @@ fun LektorScreen(controller: MediaController?) {
 private fun SettingsDialog(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
-    onBookVoice: (String, String?, Float, String, Float) -> Unit,
+    onBookVoice: (String, String?, Float, String, Float, Float) -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var bookVoice by remember { mutableStateOf(Settings.bookVoice) }
+    var piperRate by remember { mutableStateOf(Settings.piperRate) }
     var systemVoice by remember { mutableStateOf(Settings.systemVoiceName) }
     var systemRate by remember { mutableStateOf(Settings.systemVoiceRate) }
     var googleKey by remember { mutableStateOf(Settings.googleTtsKey) }
@@ -929,6 +932,8 @@ private fun SettingsDialog(
                     googleVoice = googleVoice,
                     googleRate = googleRate,
                     onGoogle = { k, v, r -> googleKey = k; googleVoice = v; googleRate = r },
+                    piperRate = piperRate,
+                    onPiper = { piperRate = it },
                 )
             }
         },
@@ -948,9 +953,9 @@ private fun SettingsDialog(
                 Settings.googleTtsKey = googleKey
                 pl.caraudio.lektor.books.VoiceStore.refresh(context)
                 if (bookVoice != Settings.bookVoice || systemVoice != Settings.systemVoiceName || systemRate != Settings.systemVoiceRate ||
-                    googleVoice != Settings.googleVoice || googleRate != Settings.googleRate
+                    googleVoice != Settings.googleVoice || googleRate != Settings.googleRate || piperRate != Settings.piperRate
                 ) {
-                    onBookVoice(bookVoice, systemVoice, systemRate, googleVoice, googleRate)
+                    onBookVoice(bookVoice, systemVoice, systemRate, googleVoice, googleRate, piperRate)
                 }
                 onSave()
             }) { Text("Zapisz") }

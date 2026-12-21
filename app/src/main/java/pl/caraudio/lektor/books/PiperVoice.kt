@@ -13,16 +13,16 @@ import java.io.File
  * Thread count is fixed per engine instance, so a change (burst after a start or jump, then back to
  * the cool setting) reloads the model: ~0.6 s for pl_PL-bass-high, done rarely.
  */
-class PiperVoice(private val dir: File) : ReadingVoice {
+class PiperVoice(private val dir: File, private val rate: Float = 1f) : ReadingVoice {
 
     private var tts: OfflineTts? = null
     private var threads = 0
 
-    override val name: String get() = dir.name
+    override val name: String get() = key(dir.name, rate)
 
     override fun asSynth(): Synth = object : Synth {
         override val sampleRate: Int get() = this@PiperVoice.sampleRate
-        override fun generate(text: String, threads: Int) = this@PiperVoice.generate(text, threads)
+        override fun generate(text: String, threads: Int) = this@PiperVoice.generate(text, threads, rate)
     }
 
     @get:Synchronized
@@ -75,6 +75,9 @@ class PiperVoice(private val dir: File) : ReadingVoice {
 
         /** Voice chosen by the user (test 2026-12-12): darkman sounded foreign, bass-high best. */
         const val DEFAULT_VOICE = "pl_PL-bass-high"
+
+        /** Timings differ per pace, so each pace has its own name (and durations file); 1 keeps the old one. */
+        fun key(id: String, rate: Float): String = if (rate == 1f) id else "$id-r${Math.round(rate * 100)}"
 
         fun isInstalled(dir: File) =
             dir.listFiles()?.any { it.name.endsWith(".onnx") } == true && File(dir, "tokens.txt").exists() &&

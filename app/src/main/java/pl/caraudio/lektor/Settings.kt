@@ -120,6 +120,11 @@ object Settings {
         set(value) = prefs.edit().putString("system_voice_name", value).apply()
 
     /** Speaking rate of the "Systemowy" reader (1.0 = the engine's normal pace). */
+    /** Pace of the Piper voices (1 = as trained; below 1 = slower). */
+    var piperRate: Float
+        get() = prefs.getFloat("piper_rate", 1.0f)
+        set(value) = prefs.edit().putFloat("piper_rate", value).apply()
+
     var systemVoiceRate: Float
         get() = prefs.getFloat("system_voice_rate", 1.0f)
         set(value) = prefs.edit().putFloat("system_voice_rate", value).apply()
