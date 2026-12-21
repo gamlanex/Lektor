@@ -116,11 +116,20 @@ class BookParserTest {
             "<h2>Październik</h2><h3>Pierwszy dzień szkoły</h3>" +
                 "<p>Do szkół elementarnych<a class=\"anchor\" href=\"annotations.xhtml#a1\"><sup>1</sup></a> chodzą chłopcy.</p>",
         )
-        val body = BookParser.withoutLeadingTitle("Październik", text)
-        val s = Sentences.split(body)
-        assertEquals(listOf("Pierwszy dzień szkoły", "Do szkół elementarnych chodzą chłopcy."), s.map { it.text })
-        assertEquals(listOf(true, false), s.map { it.heading })
+        val s = Sentences.split(text)
+        assertEquals(listOf("Październik", "Pierwszy dzień szkoły", "Do szkół elementarnych chodzą chłopcy."), s.map { it.text })
+        assertEquals(listOf(true, true, false), s.map { it.heading })
         assertEquals(s, s.map { Sentence.fromLine("${it.flag()}|${it.text}") })
+    }
+
+    @Test
+    fun longPausesAfterHeadingsAndBeforeChapters() {
+        val s = Sentences.split("${Sentences.HEADING}Rozdział pierwszy\n\nPierwsze zdanie tego rozdziału jest wystarczająco długie, żeby stać osobno. Drugie zdanie też ma swoją długość i nie zostanie połączone.\n\nKoniec akapitu.")
+        assertEquals(
+            listOf(SpeechStream.HEADING_PAUSE_MS, SpeechStream.SENTENCE_PAUSE_MS, SpeechStream.PARAGRAPH_PAUSE_MS, SpeechStream.PARAGRAPH_PAUSE_MS),
+            s.map { it.pauseMs() },
+        )
+        assertEquals(SpeechStream.CHAPTER_PAUSE_MS, s.last().copy(chapterEnd = true).pauseMs())
     }
 
     @Test

@@ -89,7 +89,7 @@ class SpeechStream(
                 lastThreads = threads
                 val sentence = sentences[i]
                 val piece = (synth as? ContextSynth)?.generateAt(sentences, i, threads)
-                    ?: Piece(synth.generate(sentence.text, threads), if (sentence.paragraphEnd) PARAGRAPH_PAUSE_MS else SENTENCE_PAUSE_MS)
+                    ?: Piece(synth.generate(sentence.text, threads), sentence.pauseMs())
                 val bytes = pcm16(piece.samples, (sampleRate * piece.pauseMs / 1000).toInt())
                 synchronized(lock) {
                     if (closed) return
@@ -195,6 +195,8 @@ class SpeechStream(
     companion object {
         const val SENTENCE_PAUSE_MS = 250
         const val PARAGRAPH_PAUSE_MS = 550
+        const val HEADING_PAUSE_MS = 1_000
+        const val CHAPTER_PAUSE_MS = 2_000
 
         fun pcm16(samples: FloatArray, silence: Int): ByteArray {
             val out = ByteArray((samples.size + silence) * 2)

@@ -341,8 +341,7 @@ class GoogleVoice(private val context: Context, private val language: String = B
             val s = sentences[i]
             val pause = when {
                 i < group.last -> 0 // Google's own pause between sentences is kept
-                s.paragraphEnd -> SpeechStream.PARAGRAPH_PAUSE_MS
-                else -> SpeechStream.SENTENCE_PAUSE_MS
+                else -> s.pauseMs()
             }
             synchronized(this@GoogleVoice) {
                 if (lastGroup == group && lastSentences === sentences) return Piece(lastPieces[i - group.first], pause)
@@ -351,7 +350,7 @@ class GoogleVoice(private val context: Context, private val language: String = B
             val whole = fetchOrWait(text)
             if (whole == null) {
                 // No Google now: the backup voice reads this sentence alone, with a normal pause.
-                return Piece(backup(s.text, threads), if (s.paragraphEnd) SpeechStream.PARAGRAPH_PAUSE_MS else SpeechStream.SENTENCE_PAUSE_MS)
+                return Piece(backup(s.text, threads), s.pauseMs())
             }
             val pieces = Paragraphs.split(whole, group.map { sentences[it].text.length }, GoogleTts.SAMPLE_RATE)
             synchronized(this@GoogleVoice) {

@@ -152,7 +152,9 @@ object OwnBooks {
         val chapters = (0 until array.length()).map { i ->
             array.getJSONObject(i).let { OwnChapter(it.getString("title"), it.getInt("first")) }
         }
-        return OwnBookData(bookId, sentences, chapters)
+        // The sentence before each chapter gets the long pause.
+        val ends = chapters.map { it.firstSentence - 1 }.toSet()
+        return OwnBookData(bookId, sentences.mapIndexed { i, s -> if (i in ends) s.copy(chapterEnd = true) else s }, chapters)
     }
 
     private fun entryOf(id: String, meta: JSONObject): Pair<Entry, Long> {

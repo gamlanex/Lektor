@@ -9,7 +9,16 @@ data class Sentence(
     val paragraphEnd: Boolean,
     val breakBefore: Boolean = false,
     val heading: Boolean = false, // a heading inside a chapter ("Pierwszy dzień szkoły"): shown as one
+    val chapterEnd: Boolean = false, // the last one before the next chapter (set when the book is loaded, not stored)
 ) {
+    /** Silence after it: a long one before a new chapter and after a heading, so they stand apart when heard. */
+    fun pauseMs(): Int = when {
+        chapterEnd -> SpeechStream.CHAPTER_PAUSE_MS
+        heading -> SpeechStream.HEADING_PAUSE_MS
+        paragraphEnd -> SpeechStream.PARAGRAPH_PAUSE_MS
+        else -> SpeechStream.SENTENCE_PAUSE_MS
+    }
+
     /** Flag digit in sentences.txt: bit 1 paragraph end, bit 2 scene break before, bit 4 heading ("0|"/"1|" stay as before). */
     fun flag(): Char = '0' + ((if (paragraphEnd) 1 else 0) or (if (breakBefore) 2 else 0) or (if (heading) 4 else 0))
 

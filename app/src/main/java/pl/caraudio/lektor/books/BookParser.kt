@@ -271,7 +271,8 @@ object BookParser {
                     ?: tagText(html, "title")
                 val chapterTitle = heading?.let { htmlToText(it) }?.replace('\n', ' ')?.trim()
                     ?.takeIf { it.isNotEmpty() && it.length <= 100 } ?: "Rozdział ${chapters.size + 1}"
-                chapters += BookChapter(chapterTitle, withoutLeadingTitle(chapterTitle, text))
+                // The title stays in the text, so it is read out; the reader does not show it twice.
+                chapters += BookChapter(chapterTitle, text)
             }
         }
         if (chapters.isEmpty()) throw UnsupportedBook("W tym EPUB nie ma tekstu do czytania")
@@ -377,18 +378,6 @@ object BookParser {
         "(?is)<a\\b[^>]*>\\s*(?:<sup\\b[^>]*>)?\\s*[\\[(]?(?:\\d{1,3}|\\*{1,3})[\\])]?\\s*(?:</sup>)?\\s*</a>" +
             "|<sup\\b[^>]*>\\s*(?:<a\\b[^>]*>)?\\s*[\\[(]?(?:\\d{1,3}|\\*{1,3})[\\])]?\\s*(?:</a>)?\\s*</sup>",
     )
-
-    /**
-     * The chapter's text without its first paragraph when that only repeats [title] (the reader shows
-     * the chapter title above the text already).
-     */
-    fun withoutLeadingTitle(title: String, text: String): String {
-        fun norm(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
-        val trimmed = text.trimStart()
-        val end = trimmed.indexOf("\n\n").let { if (it < 0) trimmed.length else it }
-        val first = trimmed.substring(0, end)
-        return if (norm(first).isNotEmpty() && norm(first) == norm(title)) trimmed.substring(end).trimStart() else text
-    }
 
     private val NAMED = mapOf(
         "amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ",

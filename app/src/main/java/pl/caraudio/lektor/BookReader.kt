@@ -97,7 +97,8 @@ import pl.caraudio.lektor.books.OwnBooks
 
 /** One row of the reader: a chapter title or a paragraph (a run of sentences). */
 private sealed class ReaderRow {
-    class Heading(val title: String) : ReaderRow()
+    /** [sentences]: the chapter's first paragraph when it only says the title (read out, not shown twice). */
+    class Heading(val title: String, val sentences: IntRange? = null) : ReaderRow()
     object Break : ReaderRow() // scene break, "* * *"
 
     /** [indent]: book style indents every paragraph but the first after a title or a break. */
@@ -431,9 +432,18 @@ private fun ReaderText(
     val rows = remember(view) {
         val out = mutableListOf<ReaderRow>()
         val starts = view.data.chapters.associateBy { it.firstSentence }
+        fun norm(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
         fun paragraph(range: IntRange) {
             val heading = sentences[range.first].heading
             val last = out.lastOrNull()
+            // The chapter's title as its first paragraph: part of the title row above.
+            if (last is ReaderRow.Heading && last.sentences == null && starts.containsKey(range.first)) {
+                val text = norm(range.joinToString(" ") { sentences[it].text })
+                if (text.isNotEmpty() && text == norm(last.title)) {
+                    out[out.lastIndex] = ReaderRow.Heading(last.title, range)
+                    return
+                }
+            }
             out += ReaderRow.Paragraph(range, indent = !heading && last is ReaderRow.Paragraph && !last.heading, heading = heading)
         }
         var from = 0
@@ -472,7 +482,10 @@ private fun ReaderText(
     }
     val rowOf = remember(rows) {
         IntArray(sentences.size).also { map ->
-            rows.forEachIndexed { r, row -> if (row is ReaderRow.Paragraph) for (i in row.sentences) map[i] = r }
+            rows.forEachIndexed { r, row ->
+                if (row is ReaderRow.Paragraph) for (i in row.sentences) map[i] = r
+                if (row is ReaderRow.Heading) row.sentences?.forEach { map[it] = r }
+            }
         }
     }
 

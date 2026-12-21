@@ -12,7 +12,7 @@ import java.nio.ByteOrder
  */
 class BookTimeline(
     private val chars: IntArray,
-    private val paragraphEnd: BooleanArray,
+    private val pauseMs: IntArray,
     private val known: IntArray,
     private val bytesPerSecond: Long,
 ) {
@@ -45,8 +45,7 @@ class BookTimeline(
     }
 
     private fun estimate(i: Int): Long {
-        val pauseMs = if (paragraphEnd[i]) SpeechStream.PARAGRAPH_PAUSE_MS else SpeechStream.SENTENCE_PAUSE_MS
-        return evenOf((chars[i] * bytesPerChar()).toLong() + bytesPerSecond * pauseMs / 1000)
+        return evenOf((chars[i] * bytesPerChar()).toLong() + bytesPerSecond * pauseMs[i] / 1000)
     }
 
     @Synchronized
@@ -121,7 +120,7 @@ class BookTimeline(
             }
             return BookTimeline(
                 IntArray(n) { data.sentences[it].text.length },
-                BooleanArray(n) { data.sentences[it].paragraphEnd },
+                IntArray(n) { data.sentences[it].pauseMs() },
                 known,
                 bytesPerSecond,
             )
