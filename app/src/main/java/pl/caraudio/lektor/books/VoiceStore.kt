@@ -117,6 +117,12 @@ object VoiceStore {
                 val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-$id.tar.bz2"
                 val client = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).build()
                 client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                    // pl_PL-bass-high left the GitHub release (found 2026-12-29); the same files
+                    // stay on Hugging Face, one by one.
+                    if (response.code == 404) {
+                        fromHuggingFace(client, id, tmp)
+                        return@use
+                    }
                     if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
                     val body = response.body ?: throw Exception("Pusta odpowiedź")
                     val total = body.contentLength().takeIf { it > 0 } ?: (voice.sizeMb * 1_000_000L)
@@ -148,6 +154,34 @@ object VoiceStore {
                 tmp.deleteRecursively()
                 set(id, State.Failed(e.message ?: e.toString()))
             }
+        }
+    }
+
+    /** The voice's files from the sherpa-onnx copy on Hugging Face (model, tokens, espeak-ng-data). */
+    private fun fromHuggingFace(client: OkHttpClient, id: String, tmp: File) {
+        val repo = "csukuangfj2/vits-piper-$id"
+        val listing = client.newCall(Request.Builder().url("https://huggingface.co/api/models/$repo?blobs=true").build()).execute().use { r ->
+            if (!r.isSuccessful) throw Exception("Głosu nie ma już do pobrania (HTTP ${r.code})")
+            r.body?.string() ?: throw Exception("Pusta odpowiedź")
+        }
+        val siblings = org.json.JSONObject(listing).getJSONArray("siblings")
+        val files = (0 until siblings.length()).map { siblings.getJSONObject(it) }
+            .map { it.getString("rfilename") to it.optLong("size", 0) }
+            .filter { (name, _) -> !name.startsWith(".") && name != "MODEL_CARD" && !name.contains("..") }
+        val total = files.sumOf { it.second }.coerceAtLeast(1)
+        var done = 0L
+        for ((name, size) in files) {
+            val out = File(tmp, name).apply { parentFile?.mkdirs() }
+            client.newCall(Request.Builder().url("https://huggingface.co/$repo/resolve/main/$name").build()).execute().use { r ->
+                if (!r.isSuccessful) throw Exception("HTTP ${r.code}")
+                val base = done
+                val counting = Counting(r.body?.byteStream() ?: throw Exception("Pusta odpowiedź")) { read ->
+                    set(id, State.Downloading(((base + read).toFloat() / total).coerceIn(0f, 0.99f)))
+                }
+                out.outputStream().use { counting.copyTo(it) }
+            }
+            done += size
+            set(id, State.Downloading((done.toFloat() / total).coerceIn(0f, 0.99f)))
         }
     }
 

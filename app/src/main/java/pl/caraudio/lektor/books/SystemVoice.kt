@@ -32,22 +32,12 @@ class SystemVoice(context: Context, private val language: String = BookLanguage.
     override val sampleRate: Int
 
     init {
-        val ready = CountDownLatch(1)
-        var status = TextToSpeech.ERROR
-        tts = TextToSpeech(context.applicationContext) { s ->
-            status = s
-            ready.countDown()
-        }
-        if (!ready.await(10, TimeUnit.SECONDS) || status != TextToSpeech.SUCCESS) {
-            tts.shutdown()
-            throw IOException("Systemowy lektor nie działa")
-        }
         val english = language == BookLanguage.ENGLISH
-        val lang = tts.setLanguage(if (english) Locale.US else Locale("pl", "PL"))
-        if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts.shutdown()
-            throw IOException(if (english) "Systemowy lektor nie ma angielskiego głosu" else "Systemowy lektor nie ma polskiego głosu")
-        }
+        val locale = if (english) Locale.US else Locale("pl", "PL")
+        // The phone's default engine; when it cannot start or has no voice for the language
+        // (Samsung's on the S23, 2026-12-29), Google's engine if the phone has it.
+        tts = open(context, null, locale) ?: open(context, GOOGLE_ENGINE, locale)
+            ?: throw IOException(if (english) "Systemowy lektor nie ma angielskiego głosu" else "Systemowy lektor nie ma polskiego głosu")
         // The voice picked in settings is a Polish one: an English book keeps the engine's English voice.
         applyChoice(tts, if (english) englishVoice(tts) else Settings.systemVoiceName, Settings.systemVoiceRate)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -70,6 +60,28 @@ class SystemVoice(context: Context, private val language: String = BookLanguage.
         // The engine decides the format: learn it from a short probe.
         sampleRate = synthesize(if (english) "Good morning." else "Dzień dobry.").first.takeIf { it > 0 }
             ?: run { tts.shutdown(); throw IOException("Systemowy lektor nie mówi") }
+    }
+
+    /** A started engine ([engine] null = the phone's default) speaking [locale], or null. */
+    private fun open(context: Context, engine: String?, locale: Locale): TextToSpeech? {
+        val ready = CountDownLatch(1)
+        var status = TextToSpeech.ERROR
+        val listener = TextToSpeech.OnInitListener { s ->
+            status = s
+            ready.countDown()
+        }
+        val t = if (engine == null) TextToSpeech(context.applicationContext, listener)
+            else TextToSpeech(context.applicationContext, listener, engine)
+        if (!ready.await(10, TimeUnit.SECONDS) || status != TextToSpeech.SUCCESS) {
+            t.shutdown()
+            return null
+        }
+        val lang = t.setLanguage(locale)
+        if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+            t.shutdown()
+            return null
+        }
+        return t
     }
 
     override fun asSynth(): Synth = object : Synth {
@@ -106,6 +118,7 @@ class SystemVoice(context: Context, private val language: String = BookLanguage.
 
     companion object {
         const val ID = "system"
+        private const val GOOGLE_ENGINE = "com.google.android.tts"
 
         /** Name of the system reader as now chosen in Settings (voice + pace). */
         // Google's engine voices (the names stay the same across versions).
