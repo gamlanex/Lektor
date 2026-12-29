@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -565,14 +566,30 @@ fun BookVoicePicker(
             style = MaterialTheme.typography.bodySmall,
             color = LektorColors.TextDim,
         )
+        // A voice tapped before it is on the phone: downloaded, then chosen once ready.
+        var waitingFor by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(states, waitingFor) {
+            val w = waitingFor ?: return@LaunchedEffect
+            when (states[w]) {
+                is VoiceStore.State.Ready -> { onSelect(w); waitingFor = null }
+                is VoiceStore.State.Failed -> waitingFor = null
+                else -> Unit
+            }
+        }
         VoiceStore.VOICES.forEach { v ->
             val state = states[v.id] ?: VoiceStore.State.Missing
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            // The whole row: a voice not downloaded yet starts its download (Google needs only its key, below).
+            val choose = {
+                if (state is VoiceStore.State.Ready || v.id == GoogleTts.ID) onSelect(v.id)
+                else { waitingFor = v.id; VoiceStore.download(context, v.id) }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable(onClick = choose),
+            ) {
                 androidx.compose.material3.RadioButton(
-                    selected = selected == v.id,
-                    // Google needs only its key, entered right below once chosen.
-                    enabled = state is VoiceStore.State.Ready || v.id == GoogleTts.ID,
-                    onClick = { onSelect(v.id) },
+                    selected = selected == v.id || waitingFor == v.id,
+                    onClick = { choose() },
                 )
                 Text(v.label, modifier = Modifier.weight(1f), color = LektorColors.Text)
                 when {
@@ -580,7 +597,7 @@ fun BookVoicePicker(
                     state is VoiceStore.State.Ready -> Unit
                     state is VoiceStore.State.Downloading ->
                         Text("${(state.fraction * 100).toInt()}%", color = LektorColors.TextDim, style = MaterialTheme.typography.bodySmall)
-                    else -> TextButton(onClick = { VoiceStore.download(context, v.id) }) {
+                    else -> TextButton(onClick = { choose() }) {
                         Text(if (state is VoiceStore.State.Failed) "Ponów" else "Pobierz ${v.sizeMb} MB", color = LektorColors.Books)
                     }
                 }
