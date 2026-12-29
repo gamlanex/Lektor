@@ -120,7 +120,7 @@ object VoiceStore {
                     // pl_PL-bass-high left the GitHub release (found 2026-12-29); the same files
                     // stay on Hugging Face, one by one.
                     if (response.code == 404) {
-                        fromHuggingFace(client, id, tmp)
+                        fromHuggingFace(client, id, tmp, File(app.filesDir, "piper"))
                         return@use
                     }
                     if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
@@ -157,8 +157,16 @@ object VoiceStore {
         }
     }
 
-    /** The voice's files from the sherpa-onnx copy on Hugging Face (model, tokens, espeak-ng-data). */
-    private fun fromHuggingFace(client: OkHttpClient, id: String, tmp: File) {
+    /**
+     * The voice's files from the sherpa-onnx copy on Hugging Face (model, tokens, espeak-ng-data).
+     * espeak-ng-data (~350 small files, slow one by one) is the same for every voice: copied from a
+     * voice already on the phone when there is one.
+     */
+    private fun fromHuggingFace(client: OkHttpClient, id: String, tmp: File, voicesDir: File) {
+        val localEspeak = voicesDir.listFiles()
+            ?.filter { !it.name.startsWith(".") && PiperVoice.isInstalled(it) }
+            ?.firstNotNullOfOrNull { File(it, "espeak-ng-data").takeIf { d -> d.isDirectory } }
+        localEspeak?.copyRecursively(File(tmp, "espeak-ng-data"), overwrite = true)
         val repo = "csukuangfj2/vits-piper-$id"
         val listing = client.newCall(Request.Builder().url("https://huggingface.co/api/models/$repo?blobs=true").build()).execute().use { r ->
             if (!r.isSuccessful) throw Exception("Głosu nie ma już do pobrania (HTTP ${r.code})")
@@ -168,6 +176,7 @@ object VoiceStore {
         val files = (0 until siblings.length()).map { siblings.getJSONObject(it) }
             .map { it.getString("rfilename") to it.optLong("size", 0) }
             .filter { (name, _) -> !name.startsWith(".") && name != "MODEL_CARD" && !name.contains("..") }
+            .filter { (name, _) -> localEspeak == null || !name.startsWith("espeak-ng-data/") }
         val total = files.sumOf { it.second }.coerceAtLeast(1)
         var done = 0L
         for ((name, size) in files) {
